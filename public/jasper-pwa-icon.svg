@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="JASPER">
+  <rect width="512" height="512" rx="112" fill="#020617"/>
+  <circle cx="256" cy="256" r="168" fill="url(#halo)" opacity="0.95"/>
+  <circle cx="256" cy="256" r="112" fill="url(#orb)"/>
+  <circle cx="218" cy="202" r="36" fill="#ecfeff" opacity="0.72"/>
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#22d3ee" stroke-width="10" opacity="0.42"/>
+  <circle cx="256" cy="256" r="208" fill="none" stroke="#2dd4a8" stroke-width="3" opacity="0.28" stroke-dasharray="14 18"/>
+  <defs>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ecfeff"/>
+      <stop offset="45%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </radialGradient>
+    <radialGradient id="orb" cx="35%" cy="25%" r="70%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="30%" stop-color="#67e8f9"/>
+      <stop offset="68%" stop-color="#2dd4a8"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+  </defs>
+</svg>

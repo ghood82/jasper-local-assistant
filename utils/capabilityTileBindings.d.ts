@@ -1,0 +1,11 @@
+export type TileControlLane = 'provider' | 'aiRuntime' | 'terminal' | 'toolScope';
+export type TileBinding = { lane: TileControlLane; controlIds: string[] };
+export type TileLaneControl = { id: string; active?: boolean; onClick: () => void | Promise<void> };
+export type TileLanes = Partial<Record<TileControlLane, TileLaneControl[]>>;
+export const CAPABILITY_TILE_BINDINGS: Record<string, Record<string, TileBinding>>;
+export const PREFERENCE_ONLY_NOTE: string;
+export function getTileBinding(capability: string, optionId: string): TileBinding | null;
+export function capabilityHasBindings(capability: string): boolean;
+export function resolveTileControl<T extends TileLaneControl>(capability: string, optionId: string, lanes: Partial<Record<TileControlLane, T[]>>): T | null;
+export function activeTileFromControls(capability: string, optionIds: string[], lanes: TileLanes): string;
+export function tileNote(capability: string, optionId: string, lanes: TileLanes): string;

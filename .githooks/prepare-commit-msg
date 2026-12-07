@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+msg_file="$1"
+source="${2:-}"
+
+case "$source" in
+  merge | squash | commit)
+    exit 0
+    ;;
+esac
+
+branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+[ -n "$branch" ] || exit 0
+
+case "$branch" in
+  main | master | trunk | production | prod)
+    exit 0
+    ;;
+esac
+
+slug="$branch"
+case "$slug" in
+  feature/* | fix/* | chore/* | security/* | experiment/* | hotfix/*)
+    slug="${slug#*/}"
+    ;;
+esac
+
+slug="$(printf '%s' "$slug" |
+  tr '[:upper:]' '[:lower:]' |
+  tr -cs '[:alnum:]' '-' |
+  sed 's/^-//; s/-$//; s/--*/-/g' |
+  cut -c 1-64)"
+
+[ -n "$slug" ] || exit 0
+
+first_line="$(sed -n '1p' "$msg_file")"
+if printf '%s\n' "$first_line" | grep -E '^\[[^]]+\]|#[0-9]+' >/dev/null 2>&1; then
+  exit 0
+fi
+
+tmp_file="$(mktemp)"
+printf '[%s] ' "$slug" >"$tmp_file"
+cat "$msg_file" >>"$tmp_file"
+mv "$tmp_file" "$msg_file"

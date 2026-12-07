@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8"><title>Jasper error recovery fixture</title></head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { AppErrorBoundary } from '/components/AppErrorBoundary.tsx';
+      import { OpenAIRealtimeService } from '/services/openAIRealtimeService.ts';
+      function Feature() {
+        const [crash, setCrash] = React.useState(false);
+        if (crash) throw new Error('Simulated feature failure');
+        return React.createElement('button', { onClick: () => setCrash(true) }, 'Simulate feature error');
+      }
+      createRoot(document.getElementById('root')).render(
+        React.createElement(AppErrorBoundary, null, React.createElement(Feature)),
+      );
+      window.checkPeerCleanup = async () => {
+        const service = new OpenAIRealtimeService();
+        const logs = [];
+        service.logCallback = message => logs.push(message);
+        service.connectionId = 1;
+        const first = new RTCPeerConnection();
+        service.attachPeerConnectionDiagnostics(first, 1);
+        service.connectionId = 2;
+        const current = new RTCPeerConnection();
+        service.attachPeerConnectionDiagnostics(current, 2);
+        const late = new RTCPeerConnection();
+        service.attachPeerConnectionDiagnostics(late, 1);
+        const result = { first: first.signalingState, current: current.signalingState, late: late.signalingState };
+        await service.disconnect();
+        const logsAfterStop = logs.length;
+        current.dispatchEvent(new Event('connectionstatechange'));
+        result.final = current.signalingState;
+        result.listenerRemoved = logsAfterStop === logs.length;
+        return result;
+      };
+    </script>
+  </body>
+</html>

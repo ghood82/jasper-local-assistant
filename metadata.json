@@ -1,0 +1,8 @@
+{
+  "name": "Jasper Local Assistant",
+  "description": "A local-first AI assistant dashboard with live voice interaction, controlled local-agent actions, memory, workflows, and optional provider integrations.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ]
+}

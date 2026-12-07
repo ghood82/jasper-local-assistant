@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="UTF-8"><title>Offline hand model fixture</title></head><body><output id="status">Loading synthetic model test</output><script type="module">
+const bundlePath = '/barehands/vendor/mediapipe/vision_bundle.mjs';
+const { FilesetResolver, HandLandmarker } = await import(/* @vite-ignore */ bundlePath);
+let model;
+try {
+  const files = await FilesetResolver.forVisionTasks('/barehands/mediapipe/wasm');
+  model = await HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: '/barehands/models/hand_landmarker.task', delegate: 'CPU' }, runningMode: 'VIDEO', numHands: 2 });
+  const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 64;
+  canvas.getContext('2d').fillRect(0, 0, 64, 64);
+  const result = model.detectForVideo(canvas, performance.now());
+  document.getElementById('status').textContent = 'Synthetic frame detected ' + result.landmarks.length + ' hands';
+} catch (error) { document.getElementById('status').textContent = 'Failed: ' + error.message; }
+finally { model?.close(); window.fixtureModelClosed = true; }
+</script></body></html>

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Jasper stream chat bridge</title></head>
+<body>
+<h1>Jasper stream chat bridge</h1>
+<p>Experimental — platform permission and live selectors are unverified. Use a dedicated browser profile and your own chat tab. StreamYard uses its YouTube destination chat, not a StreamYard API.</p>
+<form id="pair"><label>Agent address <input id="agent" value="http://127.0.0.1:8787" required></label><label>One-time pairing code <input id="code" autocomplete="off" required></label><button>Pair</button></form>
+<p>Generate the five-minute code in Jasper's Chat panel. The bridge token stays in this extension, never in the page.</p>
+<label>Dedicated chat tab <select id="tabs"></select></label><button id="refresh">Refresh tabs</button>
+<p><label><input type="checkbox" id="risk"> I understand this connector is experimental and platform automation permission is unverified; I am responsible for permission before live use.</label></p>
+<button id="select">Use this tab for Jasper</button><button id="disconnect">Disconnect tab</button>
+<p>Then acknowledge the platform and confirm the exact destination in Jasper. Reading does not grant permission to post. Automatic needs separate bounded per-stream consent; stop on any account, destination or capability change.</p>
+<p id="status" role="status"></p>
+<script src="options.js"></script></body></html>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.jasper.calendar-helper</string>
+  <key>CFBundleName</key>
+  <string>Jasper Calendar Helper</string>
+  <key>CFBundleDisplayName</key>
+  <string>Jasper Calendar Helper</string>
+  <key>CFBundleExecutable</key>
+  <string>JasperCalendarHelper</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Jasper reads your local calendars so it can answer schedule questions and announce upcoming events.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Jasper reads your local calendars so it can answer schedule questions and announce upcoming events.</string>
+  <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+  <string>Jasper can create calendar items only if you ask it to schedule something.</string>
+</dict>
+</plist>

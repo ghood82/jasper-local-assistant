@@ -1,0 +1,197 @@
+# Jasper
+
+Jasper is a local-first AI assistant dashboard for Mac-focused personal
+automation. It combines a React/Vite browser UI, live voice providers, and a
+Node local agent that performs privileged actions only from `127.0.0.1`.
+
+Jasper began as an accessibility-focused tool: a way to reduce the friction of
+using a computer by making voice, context, memory, and local actions easier to
+coordinate. It is an experimental developer project, not a certified assistive
+technology or medical device.
+
+Jasper is published under the Apache License 2.0. The public source lives at
+<https://github.com/ghood82/jasper-local-assistant>. The npm package remains
+marked `private` to prevent accidental package publication.
+
+## What Is In This Repo
+
+- React/Vite dashboard for voice, visual context, memory, workflows, and local
+  control panels.
+- Node local agent on `http://127.0.0.1:8787` for Mac integrations, memory,
+  documents, generated-app workflows, provider calls, and connector status.
+- Voice support for Gemini Live, OpenAI Realtime, and optional ElevenLabs
+  routes.
+- Local-first data storage under `~/Documents/JASPER` by default, or an
+  explicitly configured vault/root.
+- Security gates for localhost origin checks, provider key handling, rate caps,
+  action controls, kill switch behavior, and secret redaction.
+
+## Highlights
+
+- **Voice-first Mac control.** Say "turn it down", "put Safari on the left",
+  "skip this song", "type running late", or "lock my Mac". Jasper runs about 40
+  typed Mac commands. Sleep, restart, shut down, log out, and emptying the
+  Trash always ask first.
+- **Any AI, per component.** Settings > AI Models lets you choose Claude,
+  OpenAI, Gemini, OpenRouter, Groq, Ollama, LM Studio, or any OpenAI-compatible
+  endpoint separately for quick answers, vision, meeting notes, the call
+  helper, and memory.
+- **⌘J command bar.** Press ⌘J (or `/`) anywhere to ask Jasper or run a Mac
+  command instantly. It works in orb mode too.
+
+New here? Start with `docs/CODEBASE_MAP.md`.
+
+## Quick Start
+
+Prerequisites:
+
+- Node.js 20 or newer.
+- macOS for local Mac integrations.
+- At least one provider key for the model or voice route you want to use.
+
+Run Jasper locally:
+
+```bash
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+Then open the Vite URL shown in the terminal, usually
+`http://127.0.0.1:3000/`.
+
+`npm run dev` starts both the browser app and the Jasper local agent. Use
+`npm run dev:vite` only when you intentionally want the browser app without
+local-agent features.
+
+## Configuration
+
+The normal setup path is Settings > Model Access in the app. Developers can also
+copy `.env.example` to `.env.local` and set keys there.
+
+Never commit real provider keys, OAuth secrets, local memory exports, runtime
+logs, generated apps, release archives, or personal machine state.
+
+Common settings:
+
+```bash
+JASPER_AI_PROVIDER=gemini
+JASPER_DEFAULT_VOICE_PROVIDER=gemini-live-31
+GEMINI_API_KEY=
+OPENAI_API_KEY=
+ELEVENLABS_API_KEY=
+JASPER_KILL_SWITCH=false
+```
+
+Optional integrations include Google OAuth, Wave MCP/API, Mapbox, Code
+Sentinel, Obsidian-backed storage, and local Wave desktop launch support. See
+`.env.example` and the docs under `docs/` for the current knobs.
+
+## Security Model
+
+The browser UI should not hold raw privileged secrets in production builds. The
+local agent is the privileged boundary:
+
+- It binds to `127.0.0.1`.
+- It checks a localhost origin allowlist.
+- It applies action-level controls before local-agent tool calls.
+- It redacts secrets from diagnostics and logs.
+- It supports `JASPER_KILL_SWITCH=true` as an emergency stop.
+
+Check local posture while the agent is running:
+
+```bash
+curl http://127.0.0.1:8787/security/status
+npm run test:security
+```
+
+Report sensitive issues using the process in `SECURITY.md`.
+
+## Public Fork Guidance
+
+If you fork Jasper or make a derivative public build, start here:
+
+- `docs/how-to-create-your-own-jasper.md`
+- `docs/create-your-own-jasper-agent-prompt.md`
+- `docs/building-your-own-jarvis-complete-guide.md`
+- `docs/PUBLIC_REPO_READINESS.md`
+
+To take the current source to an invited free beta, follow
+`docs/free-beta-runbook.md`.
+
+At minimum, replace personal defaults in `constants.ts`,
+`knowledge/jasperSelfKnowledge.ts`, `utils/wakePhrases.js`, `App.tsx`, and
+`server/localAgent.mjs` before distributing a build.
+
+## Useful Commands
+
+```bash
+npm run dev
+npm run agent
+npm run typecheck
+npm run test:security
+npm run build
+npm run verify
+```
+
+`npm run verify` is the broad local regression gate and may take longer than the
+narrow checks above.
+
+Desktop source launch uses `npm run desktop`, which builds before opening
+Electron. Run `npm run test:desktop-e2e` for the isolated Electron shell tests;
+this entry point also builds first. A direct `electron .` or Playwright Electron
+spec invocation requires `npm run build` after the latest source edit or commit.
+Static desktop and packaged launches deliberately fail closed on stale assets.
+Vite development-server mode supports UI hot reload. Restart the desktop after edits before a helper restart so both processes use a fresh matching source snapshot. Packaged apps refuse development-server URLs.
+
+UI builds and packaging require Git, a full readable checkout with a committed
+HEAD, and a diff within the identity check's 32 MiB/10-second Git command limits.
+Untracked inputs are limited to 16 MiB per file and 64 MiB total, streamed in bounded chunks; build from the repository root.
+Git-less source archives support the standalone helper with unavailable build
+identity; they do not produce a distributable UI build. Source digests detect
+same-machine staleness and may vary with Git configuration across machines.
+
+## Local Agent Security Notes
+
+Use Settings > Admin Controls to review or change higher-risk local
+capabilities such as terminal actions, Jasper self-repair, visual/background
+capture, external writes, and provider-data actions.
+
+Use Settings > Uninstall & Data to review Jasper-owned local state and archive
+or reset selected data groups before uninstalling or handing off a Mac.
+
+## Mobile PWA
+
+The browser app is installable as a lightweight PWA shell. For a phone or
+external device, serve Jasper over HTTPS through a trusted tunnel or reverse
+proxy before installing it. Mobile microphone access and Add to Home Screen both
+require HTTPS.
+
+## Home Intercom
+
+Home Intercom lets a paired phone send a short message to Jasper while away from
+home. Jasper speaks the message through the Mac, listens for one spoken reply,
+and returns that reply as private audio on the phone.
+
+Keep the normal Jasper browser UI open with microphone permission, then start the
+remote endpoint:
+
+```bash
+npm run home-intercom:remote
+npm run home-intercom:status
+npm run home-intercom:stop
+```
+
+The launcher requires an authenticated `ngrok` installation. The public page is
+protected by Google sign-in plus a rotating six-digit Jasper pairing code. Only
+the dedicated Home Intercom gateway on `127.0.0.1:8791` is tunneled; the Jasper
+local agent on `127.0.0.1:8787` remains private. Messages and reply audio stay in
+process memory, expire automatically, and are not added to Jasper memory.
+
+## License
+
+Apache License 2.0. See `LICENSE`.
+
+`vendor/barehands` is a third-party helper by Jared Rhodenizer under
+CC BY-NC-SA 4.0 (noncommercial). See `vendor/barehands/NOTICE`. Packaged builds
+leave it out unless Barehands evaluation is turned on.

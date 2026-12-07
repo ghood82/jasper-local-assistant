@@ -1,0 +1,8 @@
+barehands helper — vendored into Jasper
+Source: https://github.com/jaredrhod/barehands
+Copyright (c) 2026 Jared Rhodenizer
+License: CC BY-NC-SA 4.0
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Electron starts this stdlib Python helper for orbs, notes, and /cmd.
+It is not the product. The product is the Jasper Alpha desktop overlay.

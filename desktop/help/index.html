@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'self'; img-src 'none'; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Jasper Help and Data Use</title>
+  <link rel="stylesheet" href="help.css">
+</head>
+<body>
+  <header>
+    <p class="eyebrow">Jasper for Mac · Free beta</p>
+    <h1>Help, right here on your Mac.</h1>
+    <p>This guide is included with Jasper and works offline. You do not need a website or a Jasper account to read it.</p>
+    <nav aria-label="Help topics">
+      <a href="#start">Getting started</a>
+      <a href="#voice">Voice and permissions</a>
+      <a href="#data-use">Data use</a>
+      <a href="#data-controls">Your data controls</a>
+      <a href="#support">Troubleshooting and support</a>
+    </nav>
+  </header>
+  <main>
+    <section id="start" aria-labelledby="start-title" tabindex="-1">
+      <h2 id="start-title">Getting started</h2>
+      <p>Jasper is a standalone Mac assistant with a local interface, helper and memory. This beta has no Jasper subscription charge. You supply your own supported AI provider access and remain responsible for that provider’s charges and limits.</p>
+      <ol>
+        <li>Follow Jasper Setup to choose a supported voice provider and connect your access. A consumer chat subscription does not necessarily include API access.</li>
+        <li>Grant only the macOS permissions needed for the features you choose. Optional connections can stay disconnected.</li>
+        <li>Try a short conversation, then stop voice and check that the listening state has ended.</li>
+      </ol>
+      <p>AI responses and provider-backed features need access to the selected service. An offline help guide does not mean every Jasper feature can run without a network connection.</p>
+      <p>Use the tested feature list, provider routes and Mac requirements supplied with your installer. An experimental feature or a development screenshot is not a promise of support in your beta build.</p>
+    </section>
+    <section id="voice" aria-labelledby="voice-title" tabindex="-1">
+      <h2 id="voice-title">Voice and permissions</h2>
+      <p>If voice will not start, check your selected provider, credentials, quota and connection. Stop voice before retrying. If you denied microphone access, follow setup guidance and review Jasper’s access in macOS System Settings → Privacy &amp; Security.</p>
+      <p>Camera, screen or app context, Accessibility and Automation permissions apply to their respective features. You do not need to enable every permission to use Jasper. Review proposed external actions and generated output before relying on them.</p>
+      <p>If capture or an action behaves unexpectedly, stop it. Review Jasper’s settings and capability controls and disable the affected capability. Background workflows that you enable can continue until stopped or their configured limit is reached; disconnecting one provider is not a universal stop button.</p>
+    </section>
+    <section id="data-use" aria-labelledby="data-use-title" tabindex="-1">
+      <h2 id="data-use-title">What happens to your data</h2>
+      <p class="notice">This is factual guidance for this beta’s controls. It is not a final operator privacy notice or legal agreement. Verified operator, support and legal notices have not been supplied with this build.</p>
+      <h3>On your Mac</h3>
+      <p>Local data can include conversations, memories and indexes, imported content, workflow state, preferences, credentials, logs, and screenshots or recordings created by enabled features. Different features use different stores; this guide does not claim that every local file is encrypted.</p>
+      <h3>Selected providers and connections</h3>
+      <p>Local storage does not mean all processing stays on your Mac. Enabled AI features may send the prompts, audio, images, documents, transcripts or email context needed for the requested work to your selected provider. Wave and other enabled connectors exchange information with their respective services.</p>
+      <p>Showing a place on the map loads map data from OpenFreeMap (tiles.openfreemap.org), which receives the area being viewed and your IP address. Looking up a place by name may query Wikidata. Neither request includes your account details or provider keys.</p>
+      <p>Provider account terms, retention, privacy policies and billing apply. Review them before connecting personal information. Jasper cannot erase copies held by a provider, a recipient or your operating-system backups.</p>
+      <h3>Google and Gmail</h3>
+      <p>Connect only through the Google consent flow provided by your approved beta build. Availability depends on its configured audience and permissions; this guide does not announce Google verification. Gmail-derived content used in an enabled AI workflow may also reach the selected model provider.</p>
+      <h3>This help window</h3>
+      <p>This window reads bundled files only. It does not load a website, request device permissions, run page scripts, create a support ticket or send your help activity to a service.</p>
+    </section>
+    <section id="data-controls" aria-labelledby="data-controls-title" tabindex="-1">
+      <h2 id="data-controls-title">Inspect, export, disconnect and remove</h2>
+      <p>Open Settings → Uninstall &amp; Data to inspect the local data inventory. Keep a usable copy of any data you need before making changes.</p>
+      <ul>
+        <li><strong>Disconnect:</strong> stop using the named connection, and review or revoke Jasper’s access in the provider’s own account settings. Derived memories, archives and provider-side records are separate.</li>
+        <li><strong>Archive selected data:</strong> in Settings → Uninstall &amp; Data, this keeps a retained local copy. An archive is not permanent deletion.</li>
+        <li><strong>Permanently delete selected data:</strong> inspect the selected locations, enter the displayed confirmation phrase and choose <strong>Schedule permanent deletion</strong>. Deletion runs on the next agent start. Use <strong>Cancel pending deletion</strong> before it starts; cancellation after an interruption cannot undo completed deletion. This is file deletion, not secure disk erasure. Shared documents, exports, unrecognized archives and backups may remain; review the listed retained locations and remote account access separately.</li>
+      </ul>
+      <p>If data appears missing, stop making changes and preserve the existing vault and archives. Do not reset or restore an old backup over newer work while investigating.</p>
+      <p>Before updating, finish active work and read the supplied release and recovery notes. Preserve current data; replacing the executable is not permission to roll back newer memories.</p>
+    </section>
+    <section id="support" aria-labelledby="support-title" tabindex="-1">
+      <h2 id="support-title">Troubleshooting and support</h2>
+      <p>Start with the installer filename and the release manifest supplied with your beta, your Mac and macOS version, the feature involved, the visible error and short steps to reproduce it. Do not include private content just to describe a problem.</p>
+      <p>In Jasper Setup or Settings → Admin Controls, <strong>Create local diagnostics</strong> saves a status file on your Mac and opens it for inspection. It does not upload that file or submit a support request. Ordinary diagnostics skip deeper connection setup probes for Messages, Teams and Gmail.</p>
+      <p>Read every section before sharing a file yourself. Status details can still include private folder names or endpoint names. Remove details you do not want to disclose. Never send provider keys, OAuth tokens, mailbox content, personal screenshots, raw logs or a full memory vault.</p>
+      <p class="notice">A monitored support contact and response schedule have not been configured for this build. Ask the person who supplied your beta for its approved support or privacy contact before sending anything. No response time or data-retention promise is made here.</p>
+      <p>If you believe a credential was exposed, revoke it using the provider’s own account controls. Do not send the credential to anyone diagnosing the problem.</p>
+    </section>
+  </main>
+  <footer><p>Close this window or press Escape to return to Jasper. This guide is bundled with the installed release.</p><a href="#start">Back to getting started</a></footer>
+</body>
+</html>

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/../lib/dev-pipeline.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: dev-ship [options]
+
+Options:
+  --repo PATH      Repo to ship. Defaults to current directory.
+  --no-push        Do not push the branch.
+  --github         Create or show a GitHub PR when gh is available.
+  -h, --help       Show help.
+
+This command prepares a branch for PR. It does not merge or deploy.
+USAGE
+}
+
+dp_require_gstack
+
+repo_dir="$PWD"
+push_branch=1
+github_auto="${DEV_GITHUB_AUTO:-1}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo)
+      repo_dir="${2:-}"
+      [ -n "$repo_dir" ] || dp_die "--repo requires a path"
+      shift 2
+      ;;
+    --no-push)
+      push_branch=0
+      shift
+      ;;
+    --github)
+      github_auto=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      dp_die "unknown argument: $1"
+      ;;
+  esac
+done
+
+root="$(dp_require_repo "$repo_dir")"
+branch="$(dp_current_branch "$root")"
+base_branch="$(dp_base_branch "$root")"
+
+if dp_is_protected_branch "$branch"; then
+  dp_die "refusing to ship directly from protected branch '$branch'"
+fi
+
+"$script_dir/dev-review" --repo "$root"
+
+if dp_has_changes "$root"; then
+  dp_die "working tree still has changes; run dev-checkpoint before dev-ship"
+fi
+
+if [ "$push_branch" -eq 1 ]; then
+  dp_has_origin "$root" || dp_die "no origin remote configured; cannot push"
+  dp_run git -C "$root" push -u origin "$branch"
+fi
+
+if [ "$github_auto" -eq 1 ]; then
+  if dp_has gh && dp_has_origin "$root"; then
+    if (cd "$root" && gh pr view "$branch" >/dev/null 2>&1); then
+      (cd "$root" && gh pr view "$branch" --web=false) || true
+    else
+      handoff="$(dp_handoff_path "$root")"
+      body_arg=()
+      if [ -f "$handoff" ]; then
+        body_arg=(--body-file "$handoff")
+      else
+        body_arg=(--fill)
+      fi
+      (cd "$root" && gh pr create --draft --title "$branch" "${body_arg[@]}" --base "$base_branch" --head "$branch") ||
+        dp_warn "could not create draft PR with gh"
+    fi
+  else
+    dp_warn "GitHub PR automation skipped; gh or origin remote is unavailable"
+  fi
+fi
+
+cat <<EOF
+
+Ship prep complete.
+Branch: $branch
+Base:   $base_branch
+
+Before production deploy:
+  1. Run /review in Codex.
+  2. Run /browse <staging-url> for live QA.
+  3. Use /ship for the full gstack shipping path.
+EOF

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+
+git -C "$root" diff --cached --check
+
+if [ -x "$root/.dev/bin/dev-secret-scan" ]; then
+  "$root/.dev/bin/dev-secret-scan" --staged --repo "$root"
+fi
+
+if [ -f "$root/package.json" ] && command -v node >/dev/null 2>&1; then
+  if node -e "const p=require(process.argv[1]); process.exit(p.scripts && p.scripts['lint:staged'] ? 0 : 1)" "$root/package.json"; then
+    (cd "$root" && npm run lint:staged)
+  fi
+fi

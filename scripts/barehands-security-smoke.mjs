@@ -1,0 +1,54 @@
+import { assertBarehandsPackagingAllowed, BAREHANDS_BUILD_POLICY } from './barehands-package-policy.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import { barehandsAssets } from './barehands-vite.mjs';
+const require = createRequire(import.meta.url);
+const { evaluationEnabled, trustedFrame, mediaAllowed, redactEvaluationToken } = require('../desktop/barehandsSecurity.cjs');
+assert.equal(redactEvaluationToken('url#api=local&token=secret and secret', 'secret'), 'url#api=local&token=[REDACTED] and [REDACTED]');
+const url = 'http://127.0.0.1:3001';
+const contents = { mainFrame: { url } };
+const window = { webContents: contents, isDestroyed: () => false };
+assert.equal(evaluationEnabled({}, false), false);
+assert.equal(evaluationEnabled({ JASPER_ENABLE_BAREHANDS_EVALUATION: '1' }, true), false);
+assert.equal(evaluationEnabled({ JASPER_ENABLE_BAREHANDS_EVALUATION: '1' }, false), true);
+assert.equal(trustedFrame({ sender: contents, senderFrame: contents.mainFrame }, window, url), true);
+for (const event of [{ sender: {}, senderFrame: contents.mainFrame }, { sender: contents, senderFrame: { url } }, { sender: contents, senderFrame: { url: 'https://other.invalid' } }]) assert.equal(trustedFrame(event, window, url), false);
+assert.equal(mediaAllowed(contents, window, url, 'media', url, { mediaTypes: ['audio', 'video'] }), true);
+assert.equal(mediaAllowed(contents, window, url, 'media', 'https://other.invalid', { mediaTypes: ['video'] }), false);
+assert.equal(mediaAllowed(contents, window, url, 'clipboard-read', url), false);
+assert.equal(mediaAllowed({}, window, url, 'camera', url), false);
+assert.equal(mediaAllowed(contents, window, url, 'media', url, { mediaTypes: ['screen'] }), false);
+assert.equal(mediaAllowed(contents, window, url, 'camera', ''), false);
+const destroyedWindow = { isDestroyed: () => true, get webContents() { throw new Error('Object has been destroyed'); } };
+assert.equal(mediaAllowed(contents, destroyedWindow, url, 'camera', url), false);
+assert.equal(mediaAllowed(contents, destroyedWindow, url, 'media', url, { mediaTypes: ['audio', 'video'] }), false);
+const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-barehands-assets-'));
+try {
+  await fs.mkdir(path.join(root, 'vendor/barehands/ui'), { recursive: true });
+  await fs.writeFile(path.join(root, 'vendor/barehands/ui/stage.html'), 'noncommercial fixture');
+  for (const entry of ['build', 'examples/jsm']) await fs.mkdir(path.join(root, 'node_modules/three', entry), { recursive: true });
+  await fs.writeFile(path.join(root, 'node_modules/three/LICENSE'), 'three fixture');
+  for (const [enabled, command, exists] of [[false, 'build', false], [true, 'serve', false], [true, 'build', true]]) {
+    const plugin = barehandsAssets({ enabled, root });
+    plugin.configResolved({ root, command, build: { outDir: 'dist' } });
+    let asset; plugin.generateBundle.call({ emitFile: value => { asset = value; } });
+    await fs.mkdir(path.join(root, 'dist'), { recursive: true });
+    await fs.writeFile(path.join(root, 'dist', asset.fileName), asset.source);
+    await plugin.closeBundle();
+    assert.equal(await fs.access(path.join(root, 'dist/barehands/stage.html')).then(() => true, () => false), exists);
+  }
+  await fs.rm(path.join(root, 'dist/barehands'), { recursive: true });
+  await assert.rejects(assertBarehandsPackagingAllowed(path.join(root, 'dist')), /evaluation only/, 'flag-on build is rejected after stage removal');
+  await fs.unlink(path.join(root, 'dist', BAREHANDS_BUILD_POLICY));
+  await assert.rejects(assertBarehandsPackagingAllowed(path.join(root, 'dist')), /evaluation only/);
+  await fs.writeFile(path.join(root, 'dist', BAREHANDS_BUILD_POLICY), JSON.stringify({ schema: 'jasper.evaluation-policy.v1', barehandsEvaluation: false }));
+  await assertBarehandsPackagingAllowed(path.join(root, 'dist'));
+  const packaged = spawnSync(process.execPath, ['scripts/package-alpha-mac.mjs', '--skip-build'], { cwd: process.cwd(), env: { ...process.env, JASPER_ENABLE_BAREHANDS_EVALUATION: '1' }, encoding: 'utf8' });
+  assert.notEqual(packaged.status, 0);
+  assert.match(packaged.stderr, /noncommercial evaluation only/);
+} finally { await fs.rm(root, { recursive: true, force: true }); }
+console.log('Barehands desktop trust, permission, evaluation asset and package gates passed.');

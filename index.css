@@ -1,0 +1,586 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --hud-canvas: #02040a;
+    --hud-panel: rgba(0, 0, 0, 0.55);
+    --hud-panel-quiet: rgba(2, 8, 11, 0.68);
+    --hud-panel-primary: rgba(0, 0, 0, 0.85);
+    --hud-border: rgba(34, 211, 238, 0.22);
+    --hud-border-quiet: rgba(14, 116, 144, 0.2);
+    --hud-border-strong: rgba(165, 243, 252, 0.45);
+    --hud-text-muted: rgba(103, 232, 249, 0.48);
+    --hud-text-active: #cffafe;
+    --hud-success: #34d399;
+    --hud-warning: #fbbf24;
+    --hud-danger: #fb7185;
+  }
+
+  body {
+    background-color: #000;
+    color: #e2e8f0;
+    overflow: hidden;
+    text-rendering: geometricPrecision;
+  }
+
+  :where(button, [role='button'], [role='tab'], [role='switch'], a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid #22d3ee;
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgba(34, 211, 238, 0.22);
+    color: #ecfeff;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #020617;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #164e63;
+    border-radius: 3px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #22d3ee;
+  }
+}
+
+@layer components {
+  /* Typography rule: font-hud (Rajdhani) for headings and status chips,
+     font-mono for logs and metrics only, default sans for body copy. */
+
+  .glow-soft {
+    box-shadow: 0 0 12px rgba(34, 211, 238, 0.35);
+  }
+
+  .glow-strong {
+    box-shadow: 0 0 18px rgba(34, 211, 238, 0.55), 0 0 36px rgba(34, 211, 238, 0.2);
+  }
+
+  .jasper-overview-panel {
+    border-color: rgb(226 232 240) !important;
+    background: rgb(255 255 255) !important;
+    color: rgb(15 23 42) !important;
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05) !important;
+    backdrop-filter: none !important;
+  }
+
+  .jasper-overview-panel .font-hud,
+  .jasper-overview-panel .font-mono {
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+  }
+
+  .jasper-overview-panel .font-mono {
+    font-size: 0.8125rem !important;
+    line-height: 1.35rem !important;
+  }
+
+  .jasper-overview-panel [class*="bg-black"],
+  .jasper-overview-panel [class*="bg-cyan-950"],
+  .jasper-overview-panel [class*="bg-cyan-900"] {
+    background-color: rgb(248 250 252) !important;
+  }
+
+  .jasper-overview-panel [class*="bg-amber-950"] {
+    background-color: rgb(255 251 235) !important;
+  }
+
+  .jasper-overview-panel [class*="bg-emerald-950"] {
+    background-color: rgb(236 253 245) !important;
+  }
+
+  .jasper-overview-panel [class*="bg-rose-950"] {
+    background-color: rgb(255 241 242) !important;
+  }
+
+  .jasper-overview-panel [class*="border-cyan"],
+  .jasper-overview-panel [class*="border-slate-600"] {
+    border-color: rgb(226 232 240) !important;
+  }
+
+  .jasper-overview-panel [class*="border-amber"] {
+    border-color: rgb(253 230 138) !important;
+  }
+
+  .jasper-overview-panel [class*="border-emerald"] {
+    border-color: rgb(167 243 208) !important;
+  }
+
+  .jasper-overview-panel [class*="border-rose"] {
+    border-color: rgb(254 205 211) !important;
+  }
+
+  .jasper-overview-panel [class*="text-cyan-9"],
+  .jasper-overview-panel [class*="text-cyan-8"],
+  .jasper-overview-panel [class*="text-cyan-7"],
+  .jasper-overview-panel [class*="text-cyan-6"] {
+    color: rgb(100 116 139) !important;
+  }
+
+  .jasper-overview-panel [class*="text-cyan-5"],
+  .jasper-overview-panel [class*="text-cyan-4"],
+  .jasper-overview-panel [class*="text-cyan-3"],
+  .jasper-overview-panel [class*="text-cyan-2"],
+  .jasper-overview-panel [class*="text-cyan-1"] {
+    color: rgb(51 65 85) !important;
+  }
+
+  .jasper-overview-panel [class*="text-amber"] {
+    color: rgb(146 64 14) !important;
+  }
+
+  .jasper-overview-panel [class*="text-emerald"] {
+    color: rgb(4 120 87) !important;
+  }
+
+  .jasper-overview-panel [class*="text-rose"] {
+    color: rgb(190 18 60) !important;
+  }
+
+  @media (max-width: 1279px) {
+    button,
+    input,
+    select,
+    [role='button'] {
+      min-height: 44px;
+    }
+
+    button,
+    [role='button'] {
+      min-width: 44px;
+    }
+  }
+}
+
+@keyframes jasper-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes jasper-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Respect users who ask for reduced motion across every animation path,
+   including Framer Motion and arbitrary keyframe utilities. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+html.jasper-overlay-shell,
+html.jasper-overlay-shell body,
+html.jasper-overlay-shell #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html.jasper-semi-headless.jasper-overlay-shell .jasper-overlay-veil {
+  background: transparent !important;
+}
+
+html.jasper-semi-headless .jasper-dashboard-shell,
+html.jasper-semi-headless .jasper-floating-hud {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+
+.jasper-barehands-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 92;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
+}
+
+/* ── Apple-style design tokens ───────────────────────────────────────────
+   One set of semantic colors that follows the Mac's Light/Dark appearance,
+   modeled on macOS system colors and materials. New surfaces (command bar,
+   AI Models, Mac Control) use these; older panels can migrate over time. */
+:root,
+.jx-scheme-light {
+  --jx-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Helvetica Neue", sans-serif;
+  --jx-bg: #f5f5f7;
+  --jx-surface: rgba(255, 255, 255, 0.78);
+  --jx-surface-solid: #ffffff;
+  --jx-surface-raised: #ffffff;
+  --jx-fill: rgba(120, 120, 128, 0.12);
+  --jx-fill-strong: rgba(120, 120, 128, 0.2);
+  --jx-label: #1d1d1f;
+  --jx-label-secondary: rgba(60, 60, 67, 0.72);
+  --jx-label-tertiary: rgba(60, 60, 67, 0.45);
+  --jx-separator: rgba(60, 60, 67, 0.16);
+  --jx-accent: #007aff;
+  --jx-accent-soft: rgba(0, 122, 255, 0.12);
+  --jx-green: #34c759;
+  --jx-orange: #ff9500;
+  --jx-red: #ff3b30;
+  --jx-purple: #af52de;
+  --jx-shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08);
+  --jx-shadow-float: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 24px 64px rgba(0, 0, 0, 0.22);
+  --jx-radius-sm: 8px;
+  --jx-radius: 12px;
+  --jx-radius-lg: 18px;
+  --jx-spring: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-jx-theme='light']) {
+    --jx-bg: #000000;
+    --jx-surface: rgba(30, 30, 32, 0.78);
+    --jx-surface-solid: #1c1c1e;
+    --jx-surface-raised: #2c2c2e;
+    --jx-fill: rgba(118, 118, 128, 0.24);
+    --jx-fill-strong: rgba(118, 118, 128, 0.36);
+    --jx-label: #f5f5f7;
+    --jx-label-secondary: rgba(235, 235, 245, 0.68);
+    --jx-label-tertiary: rgba(235, 235, 245, 0.4);
+    --jx-separator: rgba(84, 84, 88, 0.6);
+    --jx-accent: #0a84ff;
+    --jx-accent-soft: rgba(10, 132, 255, 0.2);
+    --jx-green: #30d158;
+    --jx-orange: #ff9f0a;
+    --jx-red: #ff453a;
+    --jx-purple: #bf5af2;
+    --jx-shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+    --jx-shadow-float: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.6);
+  }
+}
+
+:root[data-jx-theme='dark'],
+.jx-scheme-dark {
+  --jx-bg: #000000;
+  --jx-surface: rgba(30, 30, 32, 0.78);
+  --jx-surface-solid: #1c1c1e;
+  --jx-surface-raised: #2c2c2e;
+  --jx-fill: rgba(118, 118, 128, 0.24);
+  --jx-fill-strong: rgba(118, 118, 128, 0.36);
+  --jx-label: #f5f5f7;
+  --jx-label-secondary: rgba(235, 235, 245, 0.68);
+  --jx-label-tertiary: rgba(235, 235, 245, 0.4);
+  --jx-separator: rgba(84, 84, 88, 0.6);
+  --jx-accent: #0a84ff;
+  --jx-accent-soft: rgba(10, 132, 255, 0.2);
+  --jx-green: #30d158;
+  --jx-orange: #ff9f0a;
+  --jx-red: #ff453a;
+  --jx-purple: #bf5af2;
+  --jx-shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --jx-shadow-float: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+
+.jx-scheme-light { color-scheme: light; }
+.jx-scheme-dark { color-scheme: dark; }
+
+.jx {
+  font-family: var(--jx-font);
+  color: var(--jx-label);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+}
+
+.jx-material {
+  background: var(--jx-surface);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  backdrop-filter: blur(40px) saturate(180%);
+}
+
+.jx-card {
+  background: var(--jx-surface-solid);
+  border-radius: var(--jx-radius-lg);
+  box-shadow: var(--jx-shadow);
+  border: 0.5px solid var(--jx-separator);
+}
+
+.jx-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.jx-headline { font-size: 15px; font-weight: 600; }
+.jx-body { font-size: 14px; line-height: 1.45; }
+.jx-caption { font-size: 12px; color: var(--jx-label-secondary); line-height: 1.4; }
+
+.jx-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--jx-accent);
+  color: #fff;
+  transition: transform 160ms var(--jx-spring), filter 160ms ease, opacity 160ms ease;
+}
+.jx-button:hover { filter: brightness(1.08); }
+.jx-button:active { transform: scale(0.96); }
+.jx-button:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+.jx-button-secondary { background: var(--jx-fill); color: var(--jx-label); }
+.jx-button-danger { background: var(--jx-fill); color: var(--jx-red); }
+
+.jx-input,
+.jx-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--jx-radius-sm);
+  background: var(--jx-fill);
+  color: var(--jx-label);
+  font-size: 13px;
+  border: 0.5px solid transparent;
+  outline: none;
+  transition: box-shadow 160ms ease, border-color 160ms ease;
+}
+.jx-input::placeholder { color: var(--jx-label-tertiary); }
+.jx-input:focus,
+.jx-select:focus { border-color: var(--jx-accent); box-shadow: 0 0 0 3.5px var(--jx-accent-soft); }
+
+.jx-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+}
+.jx-row + .jx-row { border-top: 0.5px solid var(--jx-separator); }
+
+.jx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--jx-fill);
+  color: var(--jx-label-secondary);
+}
+.jx-chip-green { background: color-mix(in srgb, var(--jx-green) 16%, transparent); color: var(--jx-green); }
+.jx-chip-orange { background: color-mix(in srgb, var(--jx-orange) 16%, transparent); color: var(--jx-orange); }
+.jx-chip-red { background: color-mix(in srgb, var(--jx-red) 16%, transparent); color: var(--jx-red); }
+.jx-chip-blue { background: var(--jx-accent-soft); color: var(--jx-accent); }
+
+.jx-toggle {
+  position: relative;
+  width: 42px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--jx-fill-strong);
+  transition: background 200ms ease;
+}
+.jx-toggle::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  transition: transform 240ms var(--jx-spring);
+}
+.jx-toggle[aria-checked='true'] { background: var(--jx-green); }
+.jx-toggle[aria-checked='true']::after { transform: translateX(16px); }
+
+@keyframes jx-pop-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes jx-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes jx-barrel-roll { to { transform: rotate(360deg); } }
+@keyframes jx-confetti-fall {
+  0% { transform: translate3d(0, -10vh, 0) rotate(0deg); opacity: 1; }
+  100% { transform: translate3d(var(--jx-drift, 0px), 105vh, 0) rotate(720deg); opacity: 0.9; }
+}
+@keyframes jx-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+.jx-pop-in { animation: jx-pop-in 260ms var(--jx-spring) both; }
+.jx-backdrop { animation: jx-fade 180ms ease both; }
+html.jx-barrel-roll #root { animation: jx-barrel-roll 1s var(--jx-spring); }
+
+/* ── Classic dashboard (Apple-style) helpers ─────────────────────────────
+   Used by JasperDashboardShell, CapabilityControlCenter and Widgets. Built
+   only on the --jx-* tokens above so the classic dashboard follows the
+   Mac's Light/Dark appearance. */
+.jx-dash {
+  background: var(--jx-bg);
+  color: var(--jx-label);
+  font-family: var(--jx-font);
+  -webkit-font-smoothing: antialiased;
+}
+.jx-dash :where(button, [role='button'], [role='switch'], a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--jx-accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.jx-large-title { font-size: 28px; font-weight: 700; letter-spacing: -0.022em; line-height: 1.15; }
+.jx-section-label { font-size: 13px; font-weight: 600; color: var(--jx-label-secondary); }
+.jx-secondary { color: var(--jx-label-secondary); }
+.jx-tertiary { color: var(--jx-label-tertiary); }
+.jx-stat { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.jx-mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.jx-chip.jx-chip-md { font-size: 12px; padding: 3px 10px; }
+
+.jx-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; border-radius: 999px; background: var(--jx-label-tertiary); }
+
+/* Sidebar (Finder / System Settings) */
+.jx-sidebar { border-right: 0.5px solid var(--jx-separator); }
+.jx-group-label { padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--jx-label-tertiary); }
+.jx-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--jx-radius-sm);
+  font-size: 13px;
+  text-align: left;
+  color: var(--jx-label);
+  transition: background 140ms ease, color 140ms ease;
+}
+.jx-nav-item:hover { background: var(--jx-fill); }
+.jx-nav-item[aria-current='page'] { background: var(--jx-accent-soft); color: var(--jx-accent); font-weight: 600; }
+.jx-nav-icon { display: inline-grid; place-items: center; flex-shrink: 0; color: var(--jx-accent); }
+.jx-nav-count { font-size: 12px; font-weight: 500; color: var(--jx-label-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Segmented control */
+.jx-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--jx-fill);
+}
+.jx-segment {
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--jx-label);
+  transition: background 160ms ease, box-shadow 160ms ease;
+}
+.jx-segment:not([aria-pressed='true']):hover { background: var(--jx-fill); }
+.jx-segment[aria-pressed='true'] {
+  background: var(--jx-surface-raised);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.jx-segment:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Pill toolbar buttons (voice dock, quick tools) */
+.jx-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--jx-fill);
+  color: var(--jx-label);
+  transition: background 160ms ease, transform 160ms var(--jx-spring);
+}
+.jx-pill:hover { background: var(--jx-fill-strong); }
+.jx-pill:active { transform: scale(0.97); }
+.jx-pill:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+.jx-pill-icon { display: inline-grid; place-items: center; color: var(--jx-label-secondary); }
+.jx-pill[data-active='true'] { background: color-mix(in srgb, var(--jx-pill-tone, var(--jx-accent)) 16%, transparent); }
+.jx-pill[data-active='true'] .jx-pill-icon { color: var(--jx-pill-tone, var(--jx-accent)); }
+
+.jx-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--jx-fill);
+  color: var(--jx-label);
+  transition: background 160ms ease, transform 160ms var(--jx-spring);
+}
+.jx-icon-button:hover { background: var(--jx-fill-strong); }
+.jx-icon-button:active { transform: scale(0.95); }
+
+/* Inset tiles, lists and notices inside cards */
+.jx-inset { border-radius: var(--jx-radius); background: var(--jx-fill); }
+.jx-tile {
+  width: 100%;
+  border-radius: var(--jx-radius);
+  background: var(--jx-fill);
+  text-align: left;
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+button.jx-tile:hover { background: var(--jx-fill-strong); }
+.jx-tile[aria-pressed='true'] { background: var(--jx-accent-soft); box-shadow: inset 0 0 0 1.5px var(--jx-accent); }
+.jx-empty {
+  border-radius: var(--jx-radius);
+  background: var(--jx-fill);
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--jx-label-secondary);
+}
+.jx-notice { border-radius: var(--jx-radius); padding: 10px 14px; font-size: 13px; line-height: 1.45; color: var(--jx-label); background: var(--jx-accent-soft); }
+.jx-notice-red { background: color-mix(in srgb, var(--jx-red) 12%, transparent); }
+.jx-notice-orange { background: color-mix(in srgb, var(--jx-orange) 14%, transparent); }
+.jx-notice-green { background: color-mix(in srgb, var(--jx-green) 14%, transparent); }
+
+.jx-progress { height: 6px; overflow: hidden; border-radius: 999px; background: var(--jx-fill); }
+
+/* Keep 44px touch targets at the same widths the base layer uses. */
+@media (max-width: 1279px) {
+  .jx-dash :is(.jx-pill, .jx-segment, .jx-button, .jx-nav-item, .jx-icon-button) { min-height: 44px; }
+  .jx-dash .jx-icon-button { min-width: 44px; }
+}
+
+/* Transcript dock on the Display view: slides in from the left, and holds still
+   for people who ask for reduced motion. */
+@keyframes jx-dock-in {
+  from { opacity: 0; transform: translateX(-12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.jx-dock-in { animation: jx-dock-in 280ms cubic-bezier(0.32, 0.72, 0, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .jx-dock-in { animation: none; }
+}

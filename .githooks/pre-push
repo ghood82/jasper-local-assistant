@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${SKIP_PRE_PUSH:-0}" = "1" ]; then
+  echo "SKIP_PRE_PUSH=1 set; skipping pre-push checks"
+  exit 0
+fi
+
+root="$(git rev-parse --show-toplevel)"
+
+if [ -x "$root/.dev/bin/dev-review" ]; then
+  "$root/.dev/bin/dev-review" --repo "$root" --quick
+else
+  git -C "$root" diff --check
+fi

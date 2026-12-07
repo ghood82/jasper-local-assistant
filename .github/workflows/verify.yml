@@ -1,0 +1,70 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, smoke suites, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run full verify gate
+        run: npm run verify
+
+  presence-e2e:
+    name: Presence Playwright suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run presence e2e suite
+        run: npm run test:presence-e2e
+      - name: Run isolated Electron startup and recovery acceptance
+        run: xvfb-run -a npm run test:desktop-e2e
+      - name: Run isolated Eye graphics suite
+        run: npm run test:eye-ui
+      - name: Run isolated UX and notification acceptance
+        run: npm run test:ux-ui
+      - name: Run search and vision fixture acceptance
+        run: npm run test:search-vision-e2e
+      - name: Run Work Brain on-screen controls acceptance
+        run: npm run test:work-brain-controls-e2e
+      - name: Run browser chat bridge fixture acceptance
+        run: npm run test:stream-browser
+      - name: Run stream panel and audio routing fixture acceptance
+        run: npm run test:stream-cohost-panel
+      # The traces below need a download and a viewer; this puts the useful part
+      # (the error, the page, and a timeline of the failed step) in the job log.
+      - name: Print what failed browser tests saw
+        if: failure()
+        run: node scripts/print-failed-browser-tests.mjs test-results
+      - name: Upload Playwright traces on failure
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore

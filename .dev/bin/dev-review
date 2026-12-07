@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/../lib/dev-pipeline.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: dev-review [options]
+
+Options:
+  --repo PATH      Repo to review. Defaults to current directory.
+  --quick          Skip slower build/test commands.
+  -h, --help       Show help.
+USAGE
+}
+
+dp_require_gstack
+
+repo_dir="$PWD"
+quick=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo)
+      repo_dir="${2:-}"
+      [ -n "$repo_dir" ] || dp_die "--repo requires a path"
+      shift 2
+      ;;
+    --quick)
+      quick=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      dp_die "unknown argument: $1"
+      ;;
+  esac
+done
+
+root="$(dp_require_repo "$repo_dir")"
+
+dp_info "reviewing: $root"
+dp_run git -C "$root" status --short
+dp_run git -C "$root" diff --check
+
+if [ -x "$script_dir/dev-secret-scan" ]; then
+  "$script_dir/dev-secret-scan" --all --repo "$root"
+fi
+
+if [ -f "$root/package.json" ]; then
+  dp_run_npm_script_if_present "$root" lint
+  dp_run_npm_script_if_present "$root" typecheck
+  if [ "$quick" -eq 0 ]; then
+    dp_run_npm_script_if_present "$root" test
+    dp_run_npm_script_if_present "$root" build
+  fi
+elif [ -f "$root/go.mod" ]; then
+  if [ "$quick" -eq 0 ]; then
+    (cd "$root" && dp_run go test ./...)
+  else
+    dp_info "skip: go test ./... in quick mode"
+  fi
+elif [ -f "$root/Cargo.toml" ]; then
+  if [ "$quick" -eq 0 ]; then
+    (cd "$root" && dp_run cargo test)
+  else
+    dp_info "skip: cargo test in quick mode"
+  fi
+elif [ -f "$root/pyproject.toml" ] || [ -f "$root/pytest.ini" ]; then
+  if [ "$quick" -eq 0 ] && dp_has pytest; then
+    (cd "$root" && dp_run pytest)
+  else
+    dp_info "skip: pytest unavailable or quick mode enabled"
+  fi
+else
+  dp_info "skip: no recognized project test runner found"
+fi
+
+cat <<'EOF'
+
+Review complete.
+For a gstack review pass, run /review in Codex against this branch before deployment.
+EOF

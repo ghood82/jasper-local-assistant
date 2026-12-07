@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/../lib/dev-pipeline.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: dev-checkpoint [options]
+
+Options:
+  --repo PATH             Repo to checkpoint. Defaults to current directory.
+  -m, --message TEXT      Progress note and commit subject detail.
+  --no-commit             Update the handoff note but do not commit.
+  --no-push               Do not push after committing.
+  -h, --help              Show help.
+
+Environment:
+  DEV_PUSH_ON_CHECKPOINT=0  Disable push by default.
+USAGE
+}
+
+dp_require_gstack
+
+repo_dir="$PWD"
+note=""
+do_commit=1
+push_branch="${DEV_PUSH_ON_CHECKPOINT:-1}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo)
+      repo_dir="${2:-}"
+      [ -n "$repo_dir" ] || dp_die "--repo requires a path"
+      shift 2
+      ;;
+    -m | --message)
+      note="${2:-}"
+      [ -n "$note" ] || dp_die "--message requires text"
+      shift 2
+      ;;
+    --no-commit)
+      do_commit=0
+      shift
+      ;;
+    --no-push)
+      push_branch=0
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      dp_die "unknown argument: $1"
+      ;;
+  esac
+done
+
+root="$(dp_require_repo "$repo_dir")"
+branch="$(dp_current_branch "$root")"
+
+if dp_is_protected_branch "$branch"; then
+  dp_die "refusing to checkpoint directly on protected branch '$branch'; start a feature lane first"
+fi
+
+slug="$(dp_feature_slug_from_branch "$branch")"
+handoff="$(dp_handoff_path "$root")"
+mkdir -p "$(dirname "$handoff")"
+
+if [ -z "$note" ] && [ -t 0 ]; then
+  printf 'Progress note: '
+  IFS= read -r note
+fi
+[ -n "$note" ] || note="Checkpoint"
+
+if [ ! -f "$handoff" ]; then
+  cat >"$handoff" <<EOF
+# $slug
+
+Feature ID: $slug
+Branch: $branch
+Started: $(dp_timestamp)
+
+## Goal
+- TODO
+
+## Acceptance Criteria
+- TODO
+
+## Plan
+- TODO
+
+## Risks And Security Notes
+- TODO
+
+## Verification
+- [ ] Lint/typecheck/tests/build
+- [ ] Browser/manual QA if user-facing
+
+## Session Log
+EOF
+fi
+
+{
+  printf '\n### %s\n' "$(dp_timestamp)"
+  printf '%s\n\n' "$note"
+  printf 'Changed files:\n'
+  if [ -n "$(git -C "$root" status --short)" ]; then
+    git -C "$root" status --short | sed 's/^/- /'
+  else
+    printf -- '- none\n'
+  fi
+  printf '\nDiff stat:\n'
+  if [ -n "$(git -C "$root" diff --stat)" ]; then
+    git -C "$root" diff --stat | sed 's/^/    /'
+  else
+    printf '    none\n'
+  fi
+} >>"$handoff"
+
+dp_run git -C "$root" diff --check
+
+if [ "$do_commit" -eq 1 ]; then
+  dp_run git -C "$root" add -A
+
+  if [ -x "$script_dir/dev-secret-scan" ]; then
+    "$script_dir/dev-secret-scan" --staged --repo "$root"
+  fi
+
+  if ! git -C "$root" diff --cached --quiet; then
+    dp_run git -C "$root" commit -m "wip: checkpoint $slug" -m "$note"
+  else
+    dp_info "nothing to commit"
+  fi
+
+  if [ "$push_branch" -eq 1 ] && dp_has_origin "$root"; then
+    dp_run git -C "$root" push -u origin "$branch" || dp_warn "push failed; checkpoint commit remains local"
+  fi
+else
+  dp_info "handoff updated without commit"
+fi
+
+cat <<EOF
+
+Checkpoint complete.
+Branch:  $branch
+Handoff: $handoff
+EOF

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/../lib/dev-pipeline.sh"
+
+usage() {
+  cat <<'USAGE'
+Usage: dev-start [options] "Feature name"
+
+Options:
+  --repo PATH             Source repo. Defaults to current directory.
+  --worktree-root PATH    Parent directory for new worktrees.
+  --no-worktree           Create/switch the branch in the current repo.
+  --no-initial-commit     Create the handoff note without committing it.
+  --no-push               Do not push the new branch.
+  --github                Create a draft GitHub PR when gh is available.
+  -h, --help              Show help.
+
+Environment:
+  DEV_BRANCH_PREFIX       Branch prefix. Default: feature
+  DEV_GITHUB_AUTO=1       Same as --github
+  DEV_PUSH_ON_START=0     Disable push by default
+USAGE
+}
+
+dp_require_gstack
+
+repo_dir="$PWD"
+worktree_root=""
+use_worktree=1
+initial_commit=1
+push_branch="${DEV_PUSH_ON_START:-1}"
+github_auto="${DEV_GITHUB_AUTO:-0}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo)
+      repo_dir="${2:-}"
+      [ -n "$repo_dir" ] || dp_die "--repo requires a path"
+      shift 2
+      ;;
+    --worktree-root)
+      worktree_root="${2:-}"
+      [ -n "$worktree_root" ] || dp_die "--worktree-root requires a path"
+      shift 2
+      ;;
+    --no-worktree)
+      use_worktree=0
+      shift
+      ;;
+    --no-initial-commit)
+      initial_commit=0
+      shift
+      ;;
+    --no-push)
+      push_branch=0
+      shift
+      ;;
+    --github)
+      github_auto=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --*)
+      dp_die "unknown option: $1"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+feature_name="${*:-}"
+[ -n "$feature_name" ] || dp_die "feature name is required"
+
+root="$(dp_require_repo "$repo_dir")"
+dp_maybe_fetch "$root"
+
+base_branch="$(dp_base_branch "$root")"
+base_ref="$(dp_base_ref "$root" "$base_branch")"
+slug="$(dp_slug "$feature_name")"
+branch="${DEV_BRANCH_PREFIX:-feature}/$slug"
+repo_name="$(dp_repo_name "$root")"
+
+if [ "$use_worktree" -eq 1 ]; then
+  worktree_parent="${worktree_root:-$(dirname "$root")}"
+  target="$worktree_parent/$repo_name-$slug"
+  [ ! -e "$target" ] || dp_die "worktree path already exists: $target"
+
+  if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+    dp_run git -C "$root" worktree add "$target" "$branch"
+  else
+    dp_run git -C "$root" worktree add -b "$branch" "$target" "$base_ref"
+  fi
+else
+  target="$root"
+  current_branch="$(dp_current_branch "$root")"
+  if [ "$current_branch" != "$branch" ]; then
+    if dp_has_changes "$root"; then
+      dp_die "working tree has changes; run dev-checkpoint before switching branches"
+    fi
+    if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+      dp_run git -C "$root" switch "$branch"
+    else
+      dp_run git -C "$root" switch -c "$branch" "$base_ref"
+    fi
+  fi
+fi
+
+handoff="$target/docs/dev/features/$slug.md"
+mkdir -p "$(dirname "$handoff")"
+
+if [ ! -f "$handoff" ]; then
+  cat >"$handoff" <<EOF
+# $feature_name
+
+Feature ID: $slug
+Branch: $branch
+Base: $base_branch
+Started: $(dp_timestamp)
+
+## Goal
+- TODO
+
+## Acceptance Criteria
+- TODO
+
+## Plan
+- TODO
+
+## Risks And Security Notes
+- TODO
+
+## Verification
+- [ ] Lint/typecheck/tests/build
+- [ ] Browser/manual QA if user-facing
+- [ ] Security/privacy review if data/auth/payment/PHI/PII is touched
+
+## Session Log
+### $(dp_timestamp)
+Started feature lane.
+EOF
+fi
+
+if [ "$initial_commit" -eq 1 ]; then
+  git -C "$target" add "$handoff"
+  if ! git -C "$target" diff --cached --quiet; then
+    dp_run git -C "$target" commit -m "docs: start $slug"
+  fi
+fi
+
+if [ "$push_branch" -eq 1 ] && dp_has_origin "$target"; then
+  dp_run git -C "$target" push -u origin "$branch" || dp_warn "push failed; branch remains local"
+fi
+
+if [ "$github_auto" -eq 1 ]; then
+  if dp_has gh && dp_has_origin "$target"; then
+    if ! (cd "$target" && gh pr view "$branch" >/dev/null 2>&1); then
+      (cd "$target" && gh pr create --draft --title "$feature_name" --body-file "$handoff" --base "$base_branch" --head "$branch") ||
+        dp_warn "could not create draft PR with gh"
+    fi
+  else
+    dp_warn "GitHub automation skipped; gh or origin remote is unavailable"
+  fi
+fi
+
+cat <<EOF
+
+Feature lane ready.
+Repo:      $target
+Branch:    $branch
+Handoff:   $handoff
+
+Next:
+  cd "$target"
+  "$target/.dev/bin/dev-checkpoint" -m "describe progress"
+  "$target/.dev/bin/dev-review"
+  "$target/.dev/bin/dev-ship"
+EOF

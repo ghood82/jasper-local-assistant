@@ -1,0 +1,262 @@
+import { expect, test } from '@playwright/test';
+
+test.use({ ...(process.env.JASPER_E2E_BASE_URL ? { baseURL: process.env.JASPER_E2E_BASE_URL } : {}), serviceWorkers: 'block' });
+
+test.beforeEach(async ({ page }) => {
+  const ownOrigin = new URL(String(test.info().project.use.baseURL)).origin;
+  await page.route('**/*', route => new URL(route.request().url()).origin === ownOrigin ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Fixture blocks media', 'NotAllowedError'); };
+    (window as any).__JASPER_RUNTIME_CONFIG__ = { packaged: true, localAgentUrl: 'http://127.0.0.1:14267' };
+  });
+});
+const mockHeaders = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type,x-jasper-request-id,x-jasper-setup-consent', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+
+test('guided setup retains welcome and focus, saves AI access inline, and finishes with optional steps skipped', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const errors: string[] = [];
+  const saved: any[] = [];
+  let configured = false;
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const request = route.request();
+    const headers = mockHeaders;
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return; }
+    const action = request.method() === 'POST' ? request.postDataJSON()?.action : '';
+    if (action === 'save_provider_credential') {
+      saved.push(request.postDataJSON());
+      configured = true;
+    }
+    const body = {
+      ok: true,
+      runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: configured } },
+      providers: [{ id: 'openai', configured }],
+      security: { killSwitch: false },
+      nativeContext: { permissionMatrix: [] },
+      accounts: [], items: [], todos: [], reminders: [], memories: [], documents: [],
+      message: action === 'save_provider_credential' ? 'Test provider access saved.' : 'Test helper ready.',
+    };
+    await route.fulfill({ json: body, headers });
+  });
+  await page.goto('/?ui=presence');
+  const welcome = page.getByRole('dialog', { name: "I'm Jasper." });
+  await expect(welcome).toBeVisible();
+  await expect(welcome.getByRole('button', { name: 'Use OpenAI', exact: true })).toBeVisible();
+  await welcome.getByRole('button', { name: 'Use OpenAI', exact: true }).click();
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await expect(wizard).toBeVisible();
+  await expect(wizard.getByRole('heading', { name: 'Connect AI access', exact: true })).toBeVisible();
+  const save = wizard.getByRole('button', { name: 'Save OpenAI access', exact: true });
+  await save.click();
+  await expect(wizard.getByText('OpenAI API key is required before saving.')).toBeVisible();
+  expect(saved).toHaveLength(0);
+  await wizard.getByLabel('OpenAI API key', { exact: true }).fill('setup-test-key');
+  await save.click();
+  await expect(wizard.getByText('Test provider access saved.')).toBeVisible();
+  await expect(wizard.getByLabel('OpenAI API key', { exact: true })).toHaveValue('');
+  expect(saved).toHaveLength(1);
+  expect(saved[0].args).toMatchObject({ provider: 'openai', apiKey: 'setup-test-key' });
+  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
+  const finish = wizard.getByRole('button', { name: 'Finish setup', exact: true }).last();
+  await expect(finish).toBeEnabled();
+  await finish.focus();
+  await page.keyboard.press('Tab');
+  expect(await wizard.evaluate(element => element.contains(document.activeElement))).toBe(true);
+  await page.screenshot({ path: 'test-results/setup-review-1440.png', fullPage: true });
+  await finish.click();
+  await expect(wizard).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('complete');
+  expect(errors).toEqual([]);
+});
+
+test('setup remains usable on a narrow screen and does not finish with an unavailable helper', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('http://127.0.0.1:14267/**', route => route.fulfill({
+    json: { ok: true, runtime: { providers: { openaiConfigured: true } }, security: { killSwitch: false } },
+    headers: mockHeaders,
+  }));
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await expect(wizard).toBeVisible();
+  await wizard.getByRole('button', { name: /Connect AI access/ }).click();
+  await expect(wizard.getByLabel('OpenAI API key', { exact: true })).toBeVisible();
+  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
+  await expect(wizard.getByRole('button', { name: 'Finish setup', exact: true }).last()).toBeDisabled();
+  await expect(wizard.getByRole('heading', { name: 'Review and start using Jasper' })).toBeInViewport();
+  const dimensions = await wizard.evaluate(element => ({ width: element.clientWidth, scroll: element.scrollWidth }));
+  expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
+  await page.screenshot({ path: 'test-results/setup-review-390.png', fullPage: true });
+  await page.keyboard.press('Escape');
+  await expect(wizard).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('dismissed');
+});
+
+
+test('setup requires a known safety status before marking core setup complete', async ({ page }) => {
+  await page.route('http://127.0.0.1:14267/**', route => route.fulfill({
+    json: { ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: true } } },
+    headers: mockHeaders,
+  }));
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await expect(wizard).toBeVisible();
+  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
+  await expect(wizard.getByRole('button', { name: 'Finish setup', exact: true }).last()).toBeDisabled();
+});
+
+
+test('failed saves preserve runtime and voice, compatible text saves preserve voice and cloud saves reset routing', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('jasper-ai-runtime-mode', 'google');
+    localStorage.setItem('jasper-voice-provider-mode', 'gemini-live');
+  });
+  const saves: any[] = [];
+  let failSave = true;
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    const payload = request.method() === 'POST' ? request.postDataJSON() : {};
+    if (payload.action === 'save_provider_credential') {
+      saves.push(payload.args);
+      await route.fulfill({ json: { ok: !failSave, message: failSave ? 'Synthetic credential save rejected.' : 'Synthetic credential saved.' }, headers: mockHeaders });
+      return;
+    }
+    await route.fulfill({ json: { ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: false, openaiCompatibleEndpoint: true, openaiBaseUrl: 'https://compatible.example/v1' } }, security: { killSwitch: false } }, headers: mockHeaders });
+  });
+  const preferences = () => page.evaluate(() => [localStorage.getItem('jasper-ai-runtime-mode'), localStorage.getItem('jasper-voice-provider-mode')]);
+  await page.goto('/?ui=presence');
+  await page.getByRole('dialog').getByRole('button', { name: 'Use OpenAI', exact: true }).click();
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  expect(await preferences()).toEqual(['google', 'gemini-live']);
+  await expect(wizard.getByText(/Current OpenAI route: https:\/\/compatible.example\/v1/)).toBeVisible();
+  await wizard.getByLabel('OpenAI API key', { exact: true }).fill('synthetic-cloud-key');
+  await wizard.getByRole('button', { name: 'Save OpenAI access', exact: true }).click();
+  await expect(wizard.getByText(/Synthetic credential save rejected/)).toBeVisible();
+  expect(await preferences()).toEqual(['google', 'gemini-live']);
+  expect(saves[0].settings).toEqual({ baseUrl: '', textModel: '', imageModel: '', realtimeModel: '', realtimeReasoningEffort: '' });
+  failSave = false;
+  await wizard.getByRole('button', { name: 'Compatible API', exact: true }).click();
+  await wizard.getByLabel('API key', { exact: true }).fill('synthetic-compatible-key');
+  await wizard.getByLabel('Base URL', { exact: true }).fill('https://compatible.example/v1');
+  await wizard.getByLabel('Text model', { exact: true }).fill('fixture-text');
+  await wizard.getByRole('button', { name: 'Save compatible API access', exact: true }).click();
+  await expect(wizard.getByText('Synthetic credential saved.')).toBeVisible();
+  expect(await preferences()).toEqual(['openai', 'gemini-live']);
+  expect(saves[1].settings).toMatchObject({ baseUrl: 'https://compatible.example/v1', textModel: 'fixture-text' });
+});
+
+test('Calendar errors stay errors and CLI probes require an explicit accepted dialog', async ({ page }) => {
+  const calls: any[] = [];
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    const payload = request.method() === 'POST' ? request.postDataJSON() : {};
+    calls.push(payload);
+    if (new URL(request.url()).pathname === '/setup/cli-consent') {
+      expect(request.headers()['x-jasper-setup-consent']).toBe('dashboard');
+      return route.fulfill({ json: { ok: true, token: 'fixture-token', preview: 'Check CLI login?', message: 'Fixture CLI result.' }, headers: mockHeaders });
+    }
+    const calendar = payload.action === 'list_macos_calendars';
+    await route.fulfill({ json: { ok: !calendar, message: calendar ? 'Synthetic Calendar permission denied.' : 'Fixture ready.', runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: true } }, security: { killSwitch: false } }, headers: mockHeaders });
+  });
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await wizard.getByRole('button', { name: /Connect optional services/ }).click();
+  await wizard.getByRole('button', { name: 'Check Calendar', exact: true }).click();
+  await expect(wizard.getByText(/Synthetic Calendar permission denied/)).toBeVisible();
+  await expect(wizard.getByText(/Calendar checked\. 0 upcoming/)).toHaveCount(0);
+  await wizard.getByRole('button', { name: /Connect AI access/ }).click();
+  expect(calls.filter(call => call.action === 'check_local_account_auth')).toHaveLength(0);
+  await wizard.getByRole('button', { name: 'Check CLI login', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Check CLI login', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(() => calls.filter(call => call.operation).map(call => call.operation)).toEqual(['prepare', 'cancel']);
+  await wizard.getByRole('button', { name: 'Check CLI login', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Check CLI login', exact: true }).getByRole('button', { name: 'Run check', exact: true }).click();
+  await expect.poll(() => calls.filter(call => call.operation).map(call => call.operation)).toEqual(['prepare', 'cancel', 'prepare', 'commit']);
+  expect(calls.find(call => call.operation === 'commit')).toEqual({ operation: 'commit', token: 'fixture-token' });
+  expect(calls.filter(call => call.action === 'check_local_account_auth')).toHaveLength(0);
+});
+
+
+test('environment-managed route and incomplete stored replacement remain explicit', async ({ page }) => {
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    await route.fulfill({ headers: mockHeaders, json: {
+      ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: {
+        openaiCompatibleEndpoint: true, openaiBaseUrl: 'https://managed.example/v1', openaiConfigured: true,
+      } }, providers: [{ id: 'openai', label: 'OpenAI', configured: true, setupPending: true, settings: {} }],
+      security: { killSwitch: false },
+    } });
+  });
+  await page.goto('/?ui=presence');
+  await page.getByRole('dialog').getByRole('button', { name: /Connect AI access/ }).click();
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await expect(wizard.getByText(/Current OpenAI route: https:\/\/managed.example\/v1/)).toBeVisible();
+  await expect(wizard.getByText(/Saved replacement incomplete for OpenAI/)).toBeVisible();
+  await expect(wizard.getByText(/Existing runtime access may still be in use/)).toBeVisible();
+});
+
+test('Model Access preserves an unsaved base URL across CLI status refresh', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('jasper-first-run-setup-v1', 'complete');
+    localStorage.setItem('jasper.connectAiAdvancedOpen', '1');
+  });
+  let statusReads = 0;
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: mockHeaders });
+    const payload = req.method() === 'POST' ? req.postDataJSON() : {};
+    if (payload.action === 'provider_credentials_status') statusReads++;
+    return route.fulfill({ headers: mockHeaders, json: {
+      ok: true, token: 'fixture-token', preview: 'Check CLI login?', message: 'Fixture status refreshed.', cliAuthAllowed: true,
+      providers: [{ id: 'openai', configured: true, settings: { baseUrl: '', textModel: 'saved-cloud-model' } }],
+      accessRegistry: { providers: [{ id: 'codex-cli', label: 'Codex CLI', category: 'local-account-provider', installed: true, configured: false, routes: [] }] },
+      runtime: { providers: { openaiConfigured: true } }, security: { killSwitch: false },
+    } });
+  });
+  await page.goto('/?ui=presence');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const field = page.getByPlaceholder('http://127.0.0.1:11434/v1');
+  await expect(field).toHaveValue('');
+  await field.fill('https://unsaved.example.test/v1');
+  const before = statusReads;
+  await page.getByRole('button', { name: 'Check CLI login', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Check CLI login', exact: true }).getByRole('button', { name: 'Run check', exact: true }).click();
+  await expect.poll(() => statusReads).toBeGreaterThan(before);
+  await expect(field).toHaveValue('https://unsaved.example.test/v1');
+  await page.getByRole('button', { name: /Llama with Ollama/ }).click();
+  await expect(field).toHaveValue('http://127.0.0.1:11434/v1');
+  await expect(page.getByLabel('Text Model', { exact: true })).toHaveValue('llama3.1:8b');
+  const beforePresetRefresh = statusReads;
+  await page.getByRole('button', { name: 'Check CLI login', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Check CLI login', exact: true }).getByRole('button', { name: 'Run check', exact: true }).click();
+  await expect.poll(() => statusReads).toBeGreaterThan(beforePresetRefresh);
+  await expect(field).toHaveValue('http://127.0.0.1:11434/v1');
+  await expect(page.getByLabel('Text Model', { exact: true })).toHaveValue('llama3.1:8b');
+});
+
+test('closing setup while approval is prepared cancels the late proposal', async ({ page }) => {
+  let release: (() => void) | undefined;
+  const operations: string[] = [];
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: mockHeaders });
+    const payload = req.method() === 'POST' ? req.postDataJSON() : {};
+    if (new URL(req.url()).pathname === '/setup/cli-consent') {
+      operations.push(payload.operation);
+      if (payload.operation === 'prepare') await new Promise<void>(resolve => { release = resolve; });
+      return route.fulfill({ headers: mockHeaders, json: { ok: true, token: 'late-fixture-token', preview: 'Check CLI login?' } });
+    }
+    return route.fulfill({ headers: mockHeaders, json: { ok: true, runtime: { providers: { openaiConfigured: true } }, security: { killSwitch: false } } });
+  });
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await wizard.getByRole('button', { name: /Connect AI access/ }).click();
+  await wizard.getByRole('button', { name: 'Check CLI login', exact: true }).click();
+  await expect.poll(() => operations).toEqual(['prepare']);
+  await page.keyboard.press('Escape');
+  await expect(wizard).toBeHidden();
+  release!();
+  await expect.poll(() => operations).toEqual(['prepare', 'cancel']);
+  await expect(page.getByRole('alertdialog', { name: 'Check CLI login', exact: true })).toHaveCount(0);
+});

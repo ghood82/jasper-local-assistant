@@ -1,0 +1,10 @@
+{
+  "schema": "jasper.updates.v1",
+  "enabled": false,
+  "channel": "beta",
+  "teamId": "",
+  "bundleId": "",
+  "appBundleName": "Jasper Alpha.app",
+  "dataSchema": 1,
+  "feeds": { "beta": "", "stable": "" }
+}

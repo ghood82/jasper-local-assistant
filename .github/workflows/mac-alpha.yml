@@ -1,0 +1,50 @@
+name: Build Mac Review Artifacts (unsigned)
+
+# Review artifacts only. Public release requires a separate approved pipeline
+# that verifies signing/notarization, exact artifact identity, and clean-Mac
+# acceptance. Tags must never publish these unsigned builds automatically.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package ${{ matrix.arch }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Package Jasper Alpha (.app + .zip)
+        run: npm run package:alpha:mac -- --arch=${{ matrix.arch }}
+
+      - name: Create .dmg
+        run: npm run release:alpha:mac:dmg -- --arch=${{ matrix.arch }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          retention-days: 7
+          name: jasper-alpha-darwin-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            release/alpha/*.dmg
+            release/alpha/*.zip
+            release/alpha/*.sha256
+            release/alpha/*.manifest.json

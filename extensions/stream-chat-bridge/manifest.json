@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Jasper Stream Chat Bridge (experimental)",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Read and reply in a host-selected YouTube or TikTok chat tab. Experimental; platform permission and selectors are unverified.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7gm9SP0nSaoXj0WS3TUJQKVANgtsXJcpxYwjvoK0fNMdbLaTQ7jP5GH8FIFts9O44zH+T5eteWIQSQkfXsw3kx/e12Enu82bn0akH5tjHSTssi1JeqVmT7ZI9gLM7Xm7/hVQSG02yOZ7odizKgvvP0kEKSVyML9RxK8NDnyfz3spKln8IM0/SgGi9KVx4E2OtrSI/ifn7tWR0uX9PyaufGbM/wncXtRJBe1o+fPZhDhcguIsS5bNACm8HTErpdvca4YMvr94eRRpE07n/p/ILJA2iJAPOf3bux/UuO4R6G4y5aNaFI6Gt5WLO0myKmHatVnjcpqQEiqv/qaYLKb8EwIDAQAB",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.youtube.com/live_chat*", "https://www.tiktok.com/@*/live*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Open Jasper chat pairing and tab selection" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_scripts": [
+    { "matches": ["https://www.youtube.com/live_chat*"], "js": ["selectors.js", "content-common.js", "content-youtube.js"], "run_at": "document_idle" },
+    { "matches": ["https://www.tiktok.com/@*/live*"], "js": ["selectors.js", "content-common.js", "content-tiktok.js"], "run_at": "document_idle" }
+  ]
+}

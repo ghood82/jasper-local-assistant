@@ -1,0 +1,1826 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JASPER Memory Neural Map</title>
+  <script src="/jasper-runtime-config.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #000005;
+      --ink: #e7fbff;
+      --muted: rgba(231, 251, 255, 0.62);
+      --line: rgba(137, 245, 255, 0.22);
+      --teal: #24ffd2;
+      --blue: #5aa7ff;
+      --violet: #8c6cff;
+      --amber: #ffb33f;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body,
+    #scene {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    body {
+      font-family: "Avenir Next", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      letter-spacing: 0;
+    }
+
+    #scene {
+      position: fixed;
+      inset: 0;
+    }
+
+    canvas {
+      display: block;
+    }
+
+    .label-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .hud {
+      position: fixed;
+      top: 18px;
+      left: 22px;
+      z-index: 3;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      color: var(--ink);
+      pointer-events: none;
+    }
+
+    .filters {
+      position: fixed;
+      left: 22px;
+      top: 54px;
+      z-index: 3;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-width: min(520px, calc(100vw - 44px));
+    }
+
+    .filter-button {
+      appearance: none;
+      border: 1px solid rgba(137, 245, 255, 0.2);
+      border-radius: 999px;
+      padding: 6px 9px;
+      color: rgba(226, 249, 255, 0.72);
+      background: rgba(0, 12, 18, 0.38);
+      box-shadow: 0 0 16px rgba(36, 255, 210, 0.08);
+      font: inherit;
+      font-size: 10px;
+      line-height: 1;
+      letter-spacing: 0;
+      text-transform: uppercase;
+      cursor: pointer;
+      backdrop-filter: blur(10px);
+    }
+
+    .filter-button:hover,
+    .filter-button:focus-visible {
+      border-color: rgba(151, 248, 255, 0.45);
+      color: rgba(238, 254, 255, 0.96);
+      outline: none;
+    }
+
+    .filter-button.active {
+      border-color: rgba(36, 255, 210, 0.72);
+      color: #ffffff;
+      background: rgba(36, 255, 210, 0.14);
+    }
+
+    .map-search {
+      position: fixed;
+      left: 22px;
+      top: 92px;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      gap: 0;
+      width: 34px;
+      height: 34px;
+      max-width: calc(100vw - 44px);
+      padding: 2px;
+      border: 1px solid rgba(137, 245, 255, 0.16);
+      background: rgba(0, 8, 14, 0.62);
+      backdrop-filter: blur(12px);
+      box-shadow: 0 0 22px rgba(36, 255, 210, 0.08);
+      overflow: hidden;
+      transition: width 180ms ease, padding 180ms ease, gap 180ms ease, border-color 180ms ease;
+    }
+
+    .map-search.expanded {
+      gap: 6px;
+      width: min(430px, calc(100vw - 44px));
+      padding: 6px;
+      border-color: rgba(137, 245, 255, 0.28);
+    }
+
+    .map-search input {
+      min-height: 28px;
+      border: 1px solid rgba(137, 245, 255, 0.2);
+      color: rgba(238, 254, 255, 0.94);
+      background: rgba(0, 14, 22, 0.72);
+      font: inherit;
+      font-size: 11px;
+      line-height: 1;
+      letter-spacing: 0;
+    }
+
+    .map-search input {
+      width: 0;
+      padding: 0 9px;
+      outline: none;
+      opacity: 0;
+      pointer-events: none;
+      transition: width 180ms ease, opacity 120ms ease;
+    }
+
+    .map-search.expanded input {
+      width: min(250px, calc(100vw - 190px));
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .map-search input:focus {
+      border-color: rgba(36, 255, 210, 0.64);
+      box-shadow: 0 0 0 1px rgba(36, 255, 210, 0.16);
+    }
+
+    .map-search button {
+      flex: 0 0 28px;
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid rgba(137, 245, 255, 0.22);
+      color: rgba(238, 254, 255, 0.92);
+      background: rgba(0, 14, 22, 0.72);
+      font: inherit;
+      line-height: 1;
+      letter-spacing: 0;
+      cursor: pointer;
+    }
+
+    .map-search button svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 2;
+      fill: none;
+    }
+
+    .map-search button:hover,
+    .map-search button:focus-visible {
+      border-color: rgba(151, 248, 255, 0.52);
+      outline: none;
+    }
+
+    .map-search-status {
+      min-width: 92px;
+      max-width: 170px;
+      overflow: hidden;
+      color: rgba(126, 255, 227, 0.68);
+      font-size: 10px;
+      line-height: 1.2;
+      opacity: 0;
+      pointer-events: none;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      transition: opacity 120ms ease;
+    }
+
+    .map-search.expanded .map-search-status {
+      opacity: 1;
+    }
+
+    .node-label {
+      padding: 5px 8px;
+      border: 1px solid rgba(187, 255, 252, 0.28);
+      border-radius: 999px;
+      color: rgba(246, 255, 255, 0.96);
+      background: rgba(0, 9, 15, 0.74);
+      box-shadow: 0 0 18px rgba(36, 255, 210, 0.14);
+      backdrop-filter: blur(10px);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0;
+      text-transform: uppercase;
+      white-space: nowrap;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .mark {
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1;
+      text-transform: uppercase;
+      text-shadow: 0 0 12px rgba(36, 255, 210, 0.58);
+    }
+
+    .source-pill {
+      min-width: 92px;
+      border: 1px solid var(--line);
+      padding: 6px 8px;
+      font-size: 10px;
+      line-height: 1;
+      color: var(--muted);
+      background: rgba(0, 12, 18, 0.35);
+      backdrop-filter: blur(10px);
+      text-transform: uppercase;
+    }
+
+    .legend {
+      position: fixed;
+      right: 22px;
+      bottom: 20px;
+      z-index: 3;
+      display: grid;
+      gap: 7px;
+      color: rgba(233, 252, 255, 0.74);
+      font-size: 10px;
+      line-height: 1;
+      pointer-events: none;
+    }
+
+    .legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      text-transform: uppercase;
+    }
+
+    .swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      box-shadow: 0 0 14px currentColor;
+    }
+
+    #tooltip {
+      position: fixed;
+      z-index: 4;
+      max-width: min(360px, calc(100vw - 32px));
+      max-height: min(420px, calc(100vh - 32px));
+      padding: 10px 11px;
+      border: 1px solid rgba(151, 248, 255, 0.2);
+      color: rgba(238, 254, 255, 0.94);
+      background: rgba(0, 8, 14, 0.82);
+      box-shadow: 0 0 28px rgba(36, 255, 210, 0.18);
+      backdrop-filter: blur(14px);
+      opacity: 0;
+      transform: translate(12px, 12px);
+      transition: opacity 140ms ease;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    #tooltip.visible {
+      opacity: 1;
+    }
+
+    .tip-title {
+      margin: 0 0 6px;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+
+    .tip-detail {
+      margin: 0;
+      color: rgba(226, 249, 255, 0.75);
+      font-size: 11px;
+      line-height: 1.35;
+    }
+
+    .tip-insights {
+      display: grid;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .tip-row {
+      padding-top: 6px;
+      border-top: 1px solid rgba(151, 248, 255, 0.12);
+    }
+
+    .tip-row-title {
+      color: rgba(255, 255, 255, 0.92);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .tip-row-text {
+      margin-top: 2px;
+      color: rgba(214, 246, 255, 0.72);
+      font-size: 10px;
+      line-height: 1.3;
+    }
+
+    .tip-row-meta {
+      margin-top: 3px;
+      color: rgba(126, 255, 227, 0.58);
+      font-size: 9px;
+      line-height: 1.2;
+      text-transform: uppercase;
+    }
+
+    .grain {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      opacity: 0.12;
+      pointer-events: none;
+      background-image:
+        linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+      background-size: 44px 44px, 44px 44px;
+      mix-blend-mode: screen;
+    }
+
+    @media (max-width: 720px) {
+      .hud {
+        top: 14px;
+        left: 14px;
+      }
+
+      .filters {
+        left: 14px;
+        top: 48px;
+        max-width: calc(100vw - 28px);
+      }
+
+      .map-search {
+        left: 14px;
+        top: 86px;
+        max-width: calc(100vw - 28px);
+      }
+
+      .map-search.expanded {
+        width: min(380px, calc(100vw - 28px));
+      }
+
+      .map-search.expanded input {
+        width: min(230px, calc(100vw - 104px));
+      }
+
+      .map-search-status {
+        display: none;
+      }
+
+      .legend {
+        right: 14px;
+        bottom: 14px;
+      }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.174.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.174.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="scene"></div>
+  <div class="hud">
+    <div class="mark">JASPER MEMORY</div>
+    <div id="sourceState" class="source-pill">loading</div>
+  </div>
+  <div class="filters" aria-label="Memory map filters">
+    <button class="filter-button active" type="button" data-filter="all" aria-pressed="true">All</button>
+    <button class="filter-button" type="button" data-filter="local" aria-pressed="false">Local Vault</button>
+    <button class="filter-button" type="button" data-filter="session" aria-pressed="false">Session Capture</button>
+    <button class="filter-button" type="button" data-filter="ob1" aria-pressed="false">Open Brain</button>
+    <button class="filter-button" type="button" data-filter="tasks" aria-pressed="false">Tasks</button>
+  </div>
+  <form id="mapSearch" class="map-search" role="search" aria-label="Search memory map">
+    <button id="mapSearchButton" type="submit" aria-label="Search memory map" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m16.5 16.5 4.5 4.5"></path>
+      </svg>
+    </button>
+    <input id="mapSearchInput" type="search" placeholder="Search memories" autocomplete="off" />
+    <div id="mapSearchStatus" class="map-search-status" aria-live="polite"></div>
+  </form>
+  <div class="legend" aria-hidden="true">
+    <div class="legend-row"><span>Local Vault</span><span class="swatch" style="color: var(--teal); background: var(--teal);"></span></div>
+    <div class="legend-row"><span>Session Capture</span><span class="swatch" style="color: var(--blue); background: var(--blue);"></span></div>
+    <div class="legend-row"><span>Open Brain</span><span class="swatch" style="color: var(--violet); background: var(--violet);"></span></div>
+    <div class="legend-row"><span>Tasks</span><span class="swatch" style="color: var(--amber); background: var(--amber);"></span></div>
+  </div>
+  <div id="tooltip" role="status" aria-live="polite">
+    <p class="tip-title"></p>
+    <p class="tip-detail"></p>
+    <div class="tip-insights"></div>
+  </div>
+  <div class="grain"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const runtimeConfig = window.__JASPER_RUNTIME_CONFIG__ || {};
+    const runtimeLocalAgentUrl = String(runtimeConfig.localAgentUrl || 'http://127.0.0.1:8787').replace(/\/$/, '');
+    const LIVE_ENDPOINT = urlParams.get('endpoint') || `${runtimeLocalAgentUrl}/memory-graph`;
+    const initialSearchQuery = String(urlParams.get('q') || urlParams.get('search') || '').trim();
+    const REFRESH_MS = 10000;
+    const NEW_MEMORY_ENTRY_SECONDS = 3.2;
+    const NEW_MEMORY_ENTRY_MS = NEW_MEMORY_ENTRY_SECONDS * 1000;
+    const NEW_MEMORY_START_DISTANCE = 4.8;
+    const NEW_MEMORY_ARRIVAL_SCALE = 0.72;
+    const FALLBACK_PAYLOAD = {
+      ok: true,
+      generatedAt: new Date().toISOString(),
+      nodes: [
+        { id: 'hub', type: 'hub', label: 'JASPER Memory', color: '#33ffe1', freshness: 0.92, detail: `Mock payload. Live endpoint: ${LIVE_ENDPOINT}`, weight: 1.5 },
+        { id: 'cat-local', type: 'category', label: 'Local Vault', color: '#24ffd2', freshness: 0.84, detail: 'Local Obsidian and JSON vault. Source of truth for Jasper memory.', weight: 1.2 },
+        { id: 'cat-session', type: 'category', label: 'Session Capture', color: '#5aa7ff', freshness: 0.74, detail: 'Conversation turns and meeting artifacts saved by live sessions.', weight: 1.05 },
+        { id: 'cat-ob1', type: 'category', label: 'Open Brain', color: '#8c6cff', freshness: 0.42, detail: 'Optional OB1/Open Brain remote semantic memory mirror.', weight: 0.95 },
+        { id: 'memories-index', type: 'leaf', label: 'memories.json', color: '#24ffd2', freshness: 0.88, detail: 'Updates after create_memory writes JSON, source notes, and wiki topic pages.', weight: 0.92 },
+        { id: 'source-notes', type: 'leaf', label: 'sources/notes', color: '#24ffd2', freshness: 0.78, detail: 'Immutable raw source notes for saved memory.', weight: 0.66 },
+        { id: 'wiki-pages', type: 'leaf', label: 'memory wiki', color: '#34ffa8', freshness: 0.82, detail: 'Maintained pages under memory/context, people, projects, decisions, and insights.', weight: 0.84 },
+        { id: 'memory-index', type: 'leaf', label: 'memory/index.md', color: '#d9f4ff', freshness: 0.8, detail: 'Regenerated from current memory, todos, reminders, and meetings.', weight: 0.66 },
+        { id: 'memory-log', type: 'leaf', label: 'memory/log.md', color: '#d9f4ff', freshness: 0.72, detail: 'Append-only audit log for ingests, queries, todos, reminders, meetings, and lint.', weight: 0.62 },
+        { id: 'todos-index', type: 'leaf', label: 'todos.json', color: '#ffb33f', freshness: 0.72, detail: 'Updates on add_todo, complete_todo, and meeting action items.', weight: 0.68 },
+        { id: 'reminders-index', type: 'leaf', label: 'reminders.json', color: '#ffcf5a', freshness: 0.64, detail: 'Updates on set_reminder and complete_reminder.', weight: 0.62 },
+        { id: 'conversations-index', type: 'leaf', label: 'conversations.json', color: '#5aa7ff', freshness: 0.7, detail: 'Retained live-session user and assistant turns.', weight: 0.66 },
+        { id: 'source-conversations', type: 'leaf', label: 'sources/conversations', color: '#75c5ff', freshness: 0.65, detail: 'Daily append-only Markdown transcript source layer.', weight: 0.56 },
+        { id: 'meetings-index', type: 'leaf', label: 'meetings.json', color: '#58b4ff', freshness: 0.76, detail: 'Updates when the meeting recorder stops and save_meeting completes.', weight: 0.82 },
+        { id: 'source-meetings', type: 'leaf', label: 'sources/meetings', color: '#63c7ff', freshness: 0.7, detail: 'Raw meeting source transcripts.', weight: 0.62 },
+        { id: 'wiki-meetings', type: 'leaf', label: 'memory/meetings', color: '#7cd7ff', freshness: 0.7, detail: 'Meeting summaries, action items, and clean transcripts.', weight: 0.68 },
+        { id: 'meeting-audio', type: 'leaf', label: 'Meetings/Audio', color: '#3d95ff', freshness: 0.58, detail: 'Captured meeting audio files.', weight: 0.54 },
+        { id: 'morning-briefings', type: 'leaf', label: 'morning briefings', color: '#f9df70', freshness: 0.52, detail: 'Morning briefing cache records.', weight: 0.52 },
+        { id: 'ob1-config', type: 'leaf', label: 'OB1 MCP config', color: '#8c6cff', freshness: 0.36, detail: 'Configured through OB1_MCP_URL and OB1_MCP_ACCESS_KEY.', weight: 0.7 },
+        { id: 'ob1-mirror', type: 'leaf', label: 'mirrorRecordToOB1', color: '#a38cff', freshness: 0.46, detail: 'Mirrors saved memory, todos, reminders, meetings, and calendar summaries when configured.', weight: 0.7 },
+        { id: 'ob1-search', type: 'leaf', label: 'merged search', color: '#b9a8ff', freshness: 0.42, detail: 'search_memories merges local memory with optional OB1 semantic results.', weight: 0.62 },
+        { id: 'ob1-capture', type: 'leaf', label: 'standalone capture', color: '#cdbfff', freshness: 0.34, detail: 'OB1-only thought capture through remote MCP.', weight: 0.56 }
+      ],
+      edges: [
+        { source: 'hub', target: 'cat-local', color: '#24ffd2' },
+        { source: 'hub', target: 'cat-session', color: '#5aa7ff' },
+        { source: 'hub', target: 'cat-ob1', color: '#8c6cff' },
+        { source: 'cat-local', target: 'memories-index', color: '#24ffd2' },
+        { source: 'cat-local', target: 'source-notes', color: '#24ffd2' },
+        { source: 'cat-local', target: 'wiki-pages', color: '#34ffa8' },
+        { source: 'cat-local', target: 'memory-index', color: '#d9f4ff' },
+        { source: 'cat-local', target: 'memory-log', color: '#d9f4ff' },
+        { source: 'cat-local', target: 'todos-index', color: '#ffb33f' },
+        { source: 'cat-local', target: 'reminders-index', color: '#ffcf5a' },
+        { source: 'cat-local', target: 'morning-briefings', color: '#f9df70' },
+        { source: 'memories-index', target: 'source-notes', color: '#24ffd2' },
+        { source: 'memories-index', target: 'wiki-pages', color: '#34ffa8' },
+        { source: 'wiki-pages', target: 'memory-index', color: '#d9f4ff' },
+        { source: 'wiki-pages', target: 'memory-log', color: '#d9f4ff' },
+        { source: 'cat-session', target: 'conversations-index', color: '#5aa7ff' },
+        { source: 'cat-session', target: 'source-conversations', color: '#75c5ff' },
+        { source: 'cat-session', target: 'meetings-index', color: '#58b4ff' },
+        { source: 'cat-session', target: 'source-meetings', color: '#63c7ff' },
+        { source: 'cat-session', target: 'wiki-meetings', color: '#7cd7ff' },
+        { source: 'cat-session', target: 'meeting-audio', color: '#3d95ff' },
+        { source: 'meetings-index', target: 'todos-index', color: '#ffb33f' },
+        { source: 'cat-ob1', target: 'ob1-config', color: '#8c6cff' },
+        { source: 'cat-ob1', target: 'ob1-mirror', color: '#a38cff' },
+        { source: 'cat-ob1', target: 'ob1-search', color: '#b9a8ff' },
+        { source: 'cat-ob1', target: 'ob1-capture', color: '#cdbfff' },
+        { source: 'memories-index', target: 'ob1-mirror', color: '#a38cff' },
+        { source: 'meetings-index', target: 'ob1-mirror', color: '#a38cff' },
+        { source: 'ob1-search', target: 'memories-index', color: '#b9a8ff' }
+      ]
+    };
+
+    const container = document.getElementById('scene');
+    const sourceState = document.getElementById('sourceState');
+    const tooltip = document.getElementById('tooltip');
+    const tipTitle = tooltip.querySelector('.tip-title');
+    const tipDetail = tooltip.querySelector('.tip-detail');
+    const tipInsights = tooltip.querySelector('.tip-insights');
+    const filterButtons = Array.from(document.querySelectorAll('.filter-button'));
+    const searchForm = document.getElementById('mapSearch');
+    const searchInput = document.getElementById('mapSearchInput');
+    const searchButton = document.getElementById('mapSearchButton');
+    const searchStatus = document.getElementById('mapSearchStatus');
+    let activeFilter = 'all';
+    let latestPayload = null;
+    let focusedNodeId = '';
+    let rebuildCurrentGraph = () => {};
+    let focusCurrentGraphNode = () => false;
+    let hasAppliedInitialSearch = false;
+
+    if (searchInput && initialSearchQuery) {
+      searchInput.value = initialSearchQuery;
+      setSearchExpanded(true);
+    }
+
+    filterButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        setActiveFilter(button.dataset.filter || 'all');
+      });
+    });
+
+    searchForm?.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!searchForm.classList.contains('expanded')) {
+        setSearchExpanded(true);
+        return;
+      }
+      runMemorySearch(searchInput?.value || '');
+    });
+
+    searchInput?.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      searchInput.value = '';
+      focusedNodeId = '';
+      setSearchStatus('');
+      rebuildCurrentGraph();
+      setSearchExpanded(false);
+    });
+
+    searchInput?.addEventListener('blur', () => {
+      window.setTimeout(() => {
+        const query = String(searchInput.value || '').trim();
+        if (!query && !searchForm?.contains(document.activeElement)) {
+          setSearchExpanded(false);
+        }
+      }, 120);
+    });
+
+    if (!canCreateWebGL()) {
+      startCanvasFallback();
+    } else {
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000006, 0.025);
+
+    const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 220);
+    camera.position.set(2.2, 5.2, 17);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    renderer.setClearColor(0x000005, 1);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
+    container.appendChild(renderer.domElement);
+
+    const labelRenderer = new CSS2DRenderer();
+    labelRenderer.setSize(window.innerWidth, window.innerHeight);
+    labelRenderer.domElement.className = 'label-layer';
+    container.appendChild(labelRenderer.domElement);
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.48, 0.24, 0.54);
+    composer.addPass(bloomPass);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.045;
+    controls.autoRotate = false;
+    controls.autoRotateSpeed = 0.12;
+    controls.minDistance = 5;
+    controls.maxDistance = 64;
+    controls.enablePan = true;
+    controls.screenSpacePanning = true;
+    controls.panSpeed = 0.72;
+    controls.target.set(0.8, 0.1, 0);
+    controls.zoomToCursor = true;
+
+    scene.add(new THREE.AmbientLight(0x8feeff, 0.34));
+    const hemiLight = new THREE.HemisphereLight(0xdffcff, 0x07121a, 1.9);
+    scene.add(hemiLight);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.6);
+    keyLight.position.set(-3.8, 5.6, 7.2);
+    scene.add(keyLight);
+    const fillLight = new THREE.PointLight(0x5aa7ff, 1.2, 34);
+    fillLight.position.set(5, -3, 6);
+    scene.add(fillLight);
+
+    const graphGroup = new THREE.Group();
+    scene.add(graphGroup);
+
+    const clock = new THREE.Clock();
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2(-2, -2);
+    const nodeMap = new Map();
+    const interactive = [];
+    const edgeLines = [];
+    const flowParticles = [];
+    let hovered = null;
+    let graphHasLoaded = false;
+    let pendingFocusNodeId = '';
+    let cameraFocus = null;
+
+    rebuildCurrentGraph = () => {
+      if (latestPayload) buildGraph(filterPayload(latestPayload));
+    };
+
+    focusCurrentGraphNode = nodeId => {
+      pendingFocusNodeId = nodeId;
+      return nodeMap.has(nodeId);
+    };
+
+    controls.addEventListener('start', () => {
+      cameraFocus = null;
+    });
+
+    createStarfield();
+    createNebula();
+    createAmbientDust();
+    loadGraph();
+    window.setInterval(loadGraph, REFRESH_MS);
+
+    function createStarfield() {
+      const count = 1400;
+      const positions = new Float32Array(count * 3);
+      const colors = new Float32Array(count * 3);
+      const colorA = new THREE.Color('#ffffff');
+      const colorB = new THREE.Color('#66f4ff');
+
+      for (let i = 0; i < count; i += 1) {
+        const r = 38 + Math.random() * 82;
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos((Math.random() * 2) - 1);
+        const idx = i * 3;
+        positions[idx] = Math.sin(phi) * Math.cos(theta) * r;
+        positions[idx + 1] = Math.cos(phi) * r * 0.72;
+        positions[idx + 2] = Math.sin(phi) * Math.sin(theta) * r;
+        const mixed = colorA.clone().lerp(colorB, Math.random() * 0.45);
+        colors[idx] = mixed.r;
+        colors[idx + 1] = mixed.g;
+        colors[idx + 2] = mixed.b;
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      const material = new THREE.PointsMaterial({
+        size: 0.045,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.76,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      scene.add(new THREE.Points(geometry, material));
+    }
+
+    function createNebulaTexture(color) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createRadialGradient(256, 256, 0, 256, 256, 250);
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(0.28, 'rgba(90, 255, 230, 0.2)');
+      gradient.addColorStop(0.62, 'rgba(70, 120, 255, 0.075)');
+      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 512, 512);
+
+      for (let i = 0; i < 1200; i += 1) {
+        const alpha = Math.random() * 0.035;
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.fillRect(Math.random() * 512, Math.random() * 512, 1, 1);
+      }
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      return texture;
+    }
+
+    function createNebula() {
+      const materials = [
+        new THREE.SpriteMaterial({ map: createNebulaTexture('rgba(36, 255, 210, 0.32)'), transparent: true, opacity: 0.46, blending: THREE.AdditiveBlending, depthWrite: false }),
+        new THREE.SpriteMaterial({ map: createNebulaTexture('rgba(91, 136, 255, 0.28)'), transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false })
+      ];
+      const sprites = [
+        { pos: [-11, 2, -18], scale: [34, 22, 1], mat: materials[0] },
+        { pos: [13, -4, -24], scale: [42, 28, 1], mat: materials[1] }
+      ];
+      sprites.forEach(item => {
+        const sprite = new THREE.Sprite(item.mat);
+        sprite.position.set(...item.pos);
+        sprite.scale.set(...item.scale);
+        scene.add(sprite);
+      });
+    }
+
+    function createAmbientDust() {
+      const count = 260;
+      const positions = new Float32Array(count * 3);
+      const phases = new Float32Array(count);
+
+      for (let i = 0; i < count; i += 1) {
+        const idx = i * 3;
+        positions[idx] = (Math.random() - 0.5) * 36;
+        positions[idx + 1] = (Math.random() - 0.5) * 18;
+        positions[idx + 2] = (Math.random() - 0.5) * 36;
+        phases[i] = Math.random() * Math.PI * 2;
+      }
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.userData.phases = phases;
+      const material = new THREE.PointsMaterial({
+        size: 0.07,
+        color: 0x88fff3,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const dust = new THREE.Points(geometry, material);
+      dust.userData.animate = time => {
+        const pos = geometry.attributes.position.array;
+        for (let i = 0; i < count; i += 1) {
+          pos[(i * 3) + 1] += Math.sin(time * 0.2 + phases[i]) * 0.0009;
+        }
+        geometry.attributes.position.needsUpdate = true;
+      };
+      scene.add(dust);
+    }
+
+    async function loadGraph() {
+      try {
+	        const response = await fetch(`${LIVE_ENDPOINT}?t=${Date.now()}`, { cache: 'no-store' });
+	        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	        const payload = await response.json();
+	        latestPayload = normalizePayload(payload);
+	        buildGraph(filterPayload(latestPayload));
+	        applyInitialSearch();
+	        sourceState.textContent = 'live vault';
+	      } catch {
+	        latestPayload = normalizePayload(FALLBACK_PAYLOAD);
+	        buildGraph(filterPayload(latestPayload));
+	        applyInitialSearch();
+	        sourceState.textContent = 'mock payload';
+	      }
+	    }
+
+    function buildGraph(payload) {
+      if (!payload) return;
+      const previousIds = new Set(nodeMap.keys());
+      clearGraph();
+      const categoryNodes = payload.nodes.filter(node => node.type === 'category');
+      const parentByNode = new Map();
+
+      payload.edges.forEach(edge => {
+        const source = payload.nodes.find(node => node.id === edge.source);
+        const target = payload.nodes.find(node => node.id === edge.target);
+        if (source?.type === 'category' && target?.type === 'leaf') {
+          parentByNode.set(target.id, source.id);
+        } else if (source && target?.type === 'item') {
+          parentByNode.set(target.id, source.id);
+        }
+      });
+
+      payload.nodes.forEach((node, index) => {
+        const group = createNode(node);
+        group.userData.layout = createLayout(node, index, categoryNodes, parentByNode);
+        if (graphHasLoaded && !previousIds.has(node.id) && node.type === 'item') {
+          group.userData.birthAt = clock.getElapsedTime();
+        }
+        nodeMap.set(node.id, group);
+        graphGroup.add(group);
+      });
+
+      payload.edges.forEach(edge => createEdge(edge));
+      if (focusedNodeId && nodeMap.has(focusedNodeId)) {
+        pendingFocusNodeId = focusedNodeId;
+      }
+      graphHasLoaded = true;
+    }
+
+    function createNode(node) {
+      const radius = nodeRadius(node);
+      const group = new THREE.Group();
+      group.userData.node = node;
+      group.userData.radius = radius;
+      group.userData.baseScale = 1;
+
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(radius, 48, 32),
+        createCoreMaterial(node.color, node.freshness)
+      );
+      core.userData.owner = group;
+      group.add(core);
+      interactive.push(core);
+
+      const halo = new THREE.Mesh(
+        new THREE.SphereGeometry(radius * 1.32, 40, 24),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(node.color),
+          transparent: true,
+          opacity: node.type === 'hub' ? 0.072 : 0.045,
+          depthWrite: false,
+          blending: THREE.NormalBlending
+        })
+      );
+      halo.userData.owner = group;
+      group.add(halo);
+
+      const highlight = new THREE.Mesh(
+        new THREE.SphereGeometry(radius * 0.32, 24, 16),
+        new THREE.MeshBasicMaterial({
+          color: 0xf5ffff,
+          transparent: true,
+          opacity: node.type === 'item' ? 0.22 : 0.28,
+          depthWrite: false,
+          blending: THREE.NormalBlending
+        })
+      );
+      highlight.position.set(-radius * 0.32, radius * 0.34, radius * 0.62);
+      highlight.scale.set(1, 0.74, 0.52);
+      group.add(highlight);
+
+      const focusRing = new THREE.Mesh(
+        new THREE.TorusGeometry(radius * 1.72, Math.max(0.012, radius * 0.045), 12, 72),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(node.color),
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.NormalBlending
+        })
+      );
+      focusRing.visible = false;
+      group.userData.focusRing = focusRing;
+      group.add(focusRing);
+
+      if (isMainOrbNode(node)) {
+        const label = document.createElement('div');
+        label.className = 'node-label main-orb-label';
+        label.textContent = node.label;
+        label.style.borderColor = hexToRgba(node.color, 0.36);
+        label.style.boxShadow = `0 0 18px ${hexToRgba(node.color, 0.16)}`;
+        const labelObject = new CSS2DObject(label);
+        labelObject.position.set(0, radius + 0.34, 0);
+        group.add(labelObject);
+      }
+
+      const pinLight = new THREE.PointLight(new THREE.Color(node.color), node.type === 'leaf' ? 0.08 : 0.14, radius * 5.5);
+      group.add(pinLight);
+
+	      return group;
+	    }
+
+    function createCoreMaterial(color, freshness) {
+      const baseColor = new THREE.Color(color);
+      const emissive = baseColor.clone().multiplyScalar(0.16 + freshness * 0.1);
+      return new THREE.MeshPhysicalMaterial({
+        color: baseColor,
+        emissive,
+        emissiveIntensity: 0.28,
+        roughness: 0.42,
+        metalness: 0.04,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.36,
+        reflectivity: 0.38
+      });
+    }
+
+    function nodeRadius(node) {
+      if (node.type === 'hub') return 0.72 + node.weight * 0.18;
+      if (node.type === 'category') return 0.42 + node.weight * 0.2;
+      if (node.type === 'item') return 0.095 + node.weight * 0.12;
+      return 0.16 + node.weight * 0.15;
+    }
+
+    function categoryAnchor(node, index, total) {
+      const anchors = {
+        'cat-local': new THREE.Vector3(5.4, -0.6, -0.2),
+        'cat-session': new THREE.Vector3(-5.7, -1.25, 0.35),
+        'cat-ob1': new THREE.Vector3(0.2, 3.4, -0.6)
+      };
+      if (anchors[node.id]) return anchors[node.id].clone();
+      const angle = (index / Math.max(1, total)) * Math.PI * 2 + 0.3;
+      return new THREE.Vector3(Math.cos(angle) * 5.8, Math.sin(angle) * 3.2, Math.sin(angle) * 0.7);
+    }
+
+    function createLayout(node, index, categoryNodes, parentByNode) {
+      if (node.type === 'hub') {
+        return { kind: 'hub' };
+      }
+
+      if (node.type === 'category') {
+        const categoryIndex = Math.max(0, categoryNodes.findIndex(item => item.id === node.id));
+        const total = Math.max(1, categoryNodes.length);
+        return {
+          kind: 'category',
+          anchor: categoryAnchor(node, categoryIndex, total),
+          angle: (categoryIndex / total) * Math.PI * 2 + 0.28,
+          direction: categoryIndex % 2 === 0 ? 1 : -1
+        };
+      }
+
+      if (node.type === 'item') {
+        const parentId = node.parentId || parentByNode.get(node.id) || 'memories-index';
+        const radial = 0.72 + hash01(`${node.id}:ir`) * 1.75;
+        const theta = hash01(`${node.id}:it`) * Math.PI * 2;
+        const phi = Math.acos((hash01(`${node.id}:ip`) * 2) - 1);
+        return {
+          kind: 'item',
+          parentId,
+          offset: new THREE.Vector3(
+            Math.sin(phi) * Math.cos(theta) * radial,
+            Math.cos(phi) * radial * 0.78,
+            Math.sin(phi) * Math.sin(theta) * radial
+          ),
+          drift: hash01(`${node.id}:id`) * Math.PI * 2,
+          direction: hash01(`${parentId}:direction`) > 0.5 ? 1 : -1
+        };
+      }
+
+      const parentId = parentByNode.get(node.id) || categoryNodes[index % Math.max(categoryNodes.length, 1)]?.id || 'cat-local';
+      const parentIndex = Math.max(0, categoryNodes.findIndex(item => item.id === parentId));
+      const radial = 1.8 + hash01(`${node.id}:r`) * 2.95;
+      const theta = hash01(`${node.id}:t`) * Math.PI * 2;
+      const phi = Math.acos((hash01(`${node.id}:p`) * 2) - 1);
+      const offset = new THREE.Vector3(
+        Math.sin(phi) * Math.cos(theta) * radial,
+        Math.cos(phi) * radial * 0.92,
+        Math.sin(phi) * Math.sin(theta) * radial
+      );
+      return {
+        kind: 'leaf',
+        parentId,
+        parentIndex,
+        offset,
+        drift: hash01(`${node.id}:d`) * Math.PI * 2,
+        direction: parentIndex % 2 === 0 ? 1 : -1
+      };
+    }
+
+    function createEdge(edge) {
+      const source = nodeMap.get(edge.source);
+      const target = nodeMap.get(edge.target);
+      if (!source || !target) return;
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const material = new THREE.LineBasicMaterial({
+        color: new THREE.Color(edge.color),
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const line = new THREE.Line(geometry, material);
+      line.userData.edge = { ...edge, source, target };
+      graphGroup.add(line);
+      edgeLines.push(line);
+
+      const flowCount = target.userData.node.type === 'item' ? 1 : source.userData.node.type === 'hub' ? 4 : 2;
+      for (let i = 0; i < flowCount; i += 1) {
+        const particle = new THREE.Mesh(
+          new THREE.SphereGeometry(0.035, 12, 8),
+          new THREE.MeshBasicMaterial({
+            color: new THREE.Color(edge.color),
+            transparent: true,
+            opacity: 0.46,
+            depthWrite: false,
+            blending: THREE.NormalBlending
+          })
+        );
+        particle.userData.edge = { source, target };
+        particle.userData.speed = 0.08 + hash01(`${edge.source}-${edge.target}-${i}`) * 0.12;
+        particle.userData.offset = i / flowCount;
+        graphGroup.add(particle);
+        flowParticles.push(particle);
+      }
+    }
+
+    function clearGraph() {
+      nodeMap.clear();
+      interactive.length = 0;
+      edgeLines.length = 0;
+      flowParticles.length = 0;
+      hovered = null;
+      labelRenderer.domElement.querySelectorAll('.node-label').forEach(label => label.remove());
+
+      while (graphGroup.children.length) {
+        const child = graphGroup.children.pop();
+        disposeObject(child);
+      }
+    }
+
+    function disposeObject(object) {
+      object.traverse(child => {
+        if (child.geometry) child.geometry.dispose();
+        const material = child.material;
+        if (Array.isArray(material)) {
+          material.forEach(item => item.dispose?.());
+        } else if (material) {
+          material.map?.dispose?.();
+          material.dispose?.();
+        }
+      });
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const time = clock.getElapsedTime();
+
+      scene.traverse(object => {
+        if (object.userData.animate) object.userData.animate(time);
+      });
+
+      updateNodePositions(time);
+      updateEdges(time);
+      updateHover();
+      if (pendingFocusNodeId) {
+        focusNodeById(pendingFocusNodeId);
+        pendingFocusNodeId = '';
+      }
+      updateCameraFocus();
+
+      controls.update();
+      composer.render();
+      labelRenderer.render(scene, camera);
+    }
+
+    function updateNodePositions(time) {
+      nodeMap.forEach(group => {
+        const layout = group.userData.layout;
+        const node = group.userData.node;
+
+	        if (layout.kind === 'hub') {
+	          group.position.set(-0.6, 0.2, 0);
+	        } else if (layout.kind === 'category') {
+	          group.position.copy(layout.anchor).add(new THREE.Vector3(
+	            Math.sin(time * 0.32 + layout.angle) * 0.22,
+	            Math.sin(time * 0.48 + layout.angle) * 0.16,
+	            Math.cos(time * 0.38 + layout.angle) * 0.18
+	          ));
+        } else {
+          const parent = nodeMap.get(layout.parentId);
+          const parentPosition = parent ? parent.position : new THREE.Vector3();
+          const orbitSpeed = layout.kind === 'item' ? 0.075 : 0.035;
+          const offset = layout.offset.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), time * orbitSpeed * layout.direction);
+          const drift = new THREE.Vector3(
+            Math.sin(time * 0.72 + layout.drift) * (layout.kind === 'item' ? 0.09 : 0.28),
+            Math.sin(time * 0.58 + layout.drift * 1.7) * (layout.kind === 'item' ? 0.07 : 0.2),
+            Math.cos(time * 0.64 + layout.drift) * (layout.kind === 'item' ? 0.09 : 0.28)
+          );
+          const targetPosition = parentPosition.clone().add(offset).add(drift);
+          if (layout.kind === 'item' && Number.isFinite(group.userData.birthAt)) {
+            const age = time - group.userData.birthAt;
+            if (age < NEW_MEMORY_ENTRY_SECONDS) {
+              const start = new THREE.Vector3(0, 1.4, 0).add(offset.clone().multiplyScalar(NEW_MEMORY_START_DISTANCE));
+              const eased = easeOutCubic(age / NEW_MEMORY_ENTRY_SECONDS);
+              group.position.copy(start.lerp(targetPosition, eased));
+            } else {
+              delete group.userData.birthAt;
+              group.position.copy(targetPosition);
+            }
+          } else {
+            group.position.copy(targetPosition);
+          }
+        }
+
+        const arriving = Number.isFinite(group.userData.birthAt) ? 1 - easeOutCubic((time - group.userData.birthAt) / NEW_MEMORY_ENTRY_SECONDS) : 0;
+        const isFocused = focusedNodeId === node.id;
+        const activeScale = hovered === group ? 1.2 : isFocused ? 1.25 : 1;
+        const freshnessPulse = Math.sin(time * (0.7 + node.freshness) + hash01(node.id) * 4) * 0.018 * node.freshness;
+        group.scale.setScalar(activeScale + freshnessPulse + arriving * NEW_MEMORY_ARRIVAL_SCALE);
+
+        const focusRing = group.userData.focusRing;
+        if (focusRing) {
+          focusRing.visible = isFocused;
+          focusRing.material.opacity = isFocused ? 0.5 + Math.sin(time * 4) * 0.16 : 0;
+          focusRing.scale.setScalar(1 + Math.sin(time * 3) * 0.04);
+          focusRing.lookAt(camera.position);
+        }
+      });
+    }
+
+    function focusNodeById(nodeId) {
+      const group = nodeMap.get(nodeId);
+      if (!group) return false;
+      const node = group.userData.node;
+      focusedNodeId = node.id;
+      setSearchStatus(`Focused: ${node.label}`);
+
+      const target = group.position.clone();
+      const direction = camera.position.clone().sub(controls.target);
+      if (direction.lengthSq() < 0.01) direction.set(0, 1.4, 8);
+      direction.normalize();
+
+      const distance = focusDistanceForNode(node);
+      const lift = node.type === 'item' ? 0.18 : 0.42;
+      cameraFocus = {
+        target,
+        position: target.clone().add(direction.multiplyScalar(distance)).add(new THREE.Vector3(0, lift, 0))
+      };
+      return true;
+    }
+
+    function focusDistanceForNode(node) {
+      if (node.type === 'item') return 5.2;
+      if (node.type === 'leaf') return 6.1;
+      if (node.type === 'category') return 7.4;
+      return 8.2;
+    }
+
+    function updateCameraFocus() {
+      if (!cameraFocus) return;
+      controls.target.lerp(cameraFocus.target, 0.12);
+      camera.position.lerp(cameraFocus.position, 0.12);
+      if (controls.target.distanceTo(cameraFocus.target) < 0.025 && camera.position.distanceTo(cameraFocus.position) < 0.04) {
+        cameraFocus = null;
+      }
+    }
+
+    function updateEdges(time) {
+      edgeLines.forEach(line => {
+        const { source, target } = line.userData.edge;
+        const array = line.geometry.attributes.position.array;
+        array[0] = source.position.x;
+        array[1] = source.position.y;
+        array[2] = source.position.z;
+        array[3] = target.position.x;
+        array[4] = target.position.y;
+        array[5] = target.position.z;
+        line.geometry.attributes.position.needsUpdate = true;
+      });
+
+      flowParticles.forEach(particle => {
+        const { source, target } = particle.userData.edge;
+        const progress = (time * particle.userData.speed + particle.userData.offset) % 1;
+        particle.position.copy(source.position).lerp(target.position, progress);
+        const pulse = 0.75 + Math.sin(time * 5 + particle.userData.offset * 10) * 0.25;
+        particle.scale.setScalar(pulse);
+      });
+    }
+
+    function updateHover() {
+      raycaster.setFromCamera(pointer, camera);
+      const hit = raycaster.intersectObjects(interactive, false)[0];
+      hovered = hit?.object?.userData?.owner || null;
+
+      if (!hovered) {
+        tooltip.classList.remove('visible');
+        return;
+      }
+
+      const node = hovered.userData.node;
+      renderTooltip(node);
+      tooltip.classList.add('visible');
+    }
+
+    window.addEventListener('pointermove', event => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+      tooltip.style.left = `${Math.min(window.innerWidth - 28, event.clientX + 14)}px`;
+      tooltip.style.top = `${Math.min(window.innerHeight - 28, event.clientY + 14)}px`;
+    });
+
+    window.addEventListener('dblclick', event => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -(((event.clientY - rect.top) / rect.height) * 2 - 1);
+      raycaster.setFromCamera(pointer, camera);
+      const hit = raycaster.intersectObjects(interactive, false)[0];
+      const group = hit?.object?.userData?.owner;
+      if (!group?.userData?.node) return;
+      const node = group.userData.node;
+      focusedNodeId = node.id;
+      focusNodeById(node.id);
+    });
+
+    window.addEventListener('pointerleave', () => {
+      pointer.set(-2, -2);
+      tooltip.classList.remove('visible');
+    });
+
+    window.addEventListener('resize', () => {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+      labelRenderer.setSize(width, height);
+      composer.setSize(width, height);
+      bloomPass.setSize(width, height);
+    });
+
+    animate();
+    }
+
+    function canCreateWebGL() {
+      try {
+        const canvas = document.createElement('canvas');
+        return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      } catch {
+        return false;
+      }
+    }
+
+    function setActiveFilter(nextFilter, options = {}) {
+      const filter = nextFilter || 'all';
+      if (filter === activeFilter && options.force !== true) return;
+      activeFilter = filter;
+      filterButtons.forEach(item => {
+        const isActive = item.dataset.filter === activeFilter;
+        item.classList.toggle('active', isActive);
+        item.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+      if (options.rebuild !== false) rebuildCurrentGraph();
+    }
+
+    function setSearchStatus(message) {
+      if (searchStatus) searchStatus.textContent = message || '';
+    }
+
+    function setSearchExpanded(expanded) {
+      if (!searchForm) return;
+      searchForm.classList.toggle('expanded', expanded);
+      searchButton?.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      if (expanded) {
+        window.setTimeout(() => {
+          searchInput?.focus();
+          searchInput?.select();
+        }, 190);
+      } else if (document.activeElement === searchInput) {
+        searchInput.blur();
+      }
+    }
+
+    function runMemorySearch(rawQuery) {
+      const query = String(rawQuery || '').trim();
+      if (!query) {
+        focusedNodeId = '';
+        setSearchStatus('');
+        rebuildCurrentGraph();
+        return false;
+      }
+
+      if (!latestPayload) {
+        setSearchStatus('Loading memory');
+        return false;
+      }
+
+      const match = findBestSearchMatch(query, latestPayload);
+      if (!match) {
+        setSearchStatus('No match');
+        return false;
+      }
+
+      setActiveFilter('all', { rebuild: false, force: true });
+      focusedNodeId = match.id;
+      if (searchInput) searchInput.value = query;
+      setSearchStatus(`Focused: ${match.label}`);
+      rebuildCurrentGraph();
+      focusCurrentGraphNode(match.id);
+      return true;
+    }
+
+    function applyInitialSearch() {
+      if (hasAppliedInitialSearch || !initialSearchQuery || !latestPayload) return;
+      hasAppliedInitialSearch = true;
+      runMemorySearch(initialSearchQuery);
+    }
+
+    function findBestSearchMatch(query, payload) {
+      const normalizedQuery = normalizeSearchText(query);
+      if (!normalizedQuery) return null;
+      const nodes = Array.isArray(payload?.nodes) ? payload.nodes : [];
+      let best = null;
+
+      nodes.forEach(node => {
+        const score = scoreSearchNode(node, normalizedQuery);
+        if (score <= 0) return;
+        if (!best || score > best.score) best = { node, score };
+      });
+
+      return best?.node || null;
+    }
+
+    function scoreSearchNode(node, normalizedQuery) {
+      const id = normalizeSearchText(node.id);
+      const label = normalizeSearchText(node.label);
+      const detail = normalizeSearchText(node.detail);
+      const kind = normalizeSearchText(node.itemKind);
+      const insightText = normalizeSearchText((node.insights || []).map(item => `${item.label || ''} ${item.value || ''} ${item.meta || ''}`).join(' '));
+      const whole = `${id} ${label} ${detail} ${kind} ${insightText}`;
+      const terms = normalizedQuery.split(' ').filter(Boolean);
+      let score = 0;
+
+      if (id === normalizedQuery) score += 110;
+      if (label === normalizedQuery) score += 100;
+      if (label.startsWith(normalizedQuery)) score += 78;
+      if (label.includes(normalizedQuery)) score += 62;
+      if (detail.includes(normalizedQuery)) score += 38;
+      if (insightText.includes(normalizedQuery)) score += 34;
+      if (kind.includes(normalizedQuery)) score += 24;
+      if (terms.length > 1 && terms.every(term => whole.includes(term))) score += 30;
+      if (node.type === 'item') score += 8;
+      if (node.type === 'category') score += 4;
+
+      return score;
+    }
+
+    function normalizeSearchText(value) {
+      return String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    }
+
+    function isMainOrbNode(node) {
+      return ['hub', 'cat-local', 'cat-session', 'cat-ob1'].includes(String(node?.id || ''));
+    }
+
+    function normalizePayload(payload) {
+      const nodes = Array.isArray(payload?.nodes) ? payload.nodes : [];
+      const edges = Array.isArray(payload?.edges) ? payload.edges : [];
+      return {
+        nodes: nodes.map(node => ({
+          id: String(node.id || node.tid || node.lid || ''),
+          type: ['hub', 'category', 'leaf', 'item'].includes(node.type) ? node.type : 'leaf',
+          label: String(node.label || node.id || node.tid || 'node'),
+          color: String(node.color || '#24ffd2'),
+          freshness: clamp(Number(node.freshness), 0.08, 1, 0.35),
+          detail: String(node.detail || ''),
+          insights: normalizeInsights(node.insights),
+          parentId: String(node.parentId || ''),
+          itemKind: String(node.itemKind || ''),
+          weight: clamp(Number(node.weight), 0.4, 1.8, 0.6)
+        })).filter(node => node.id),
+        edges: edges.map(edge => ({
+          source: String(edge.source || edge.from || ''),
+          target: String(edge.target || edge.to || ''),
+          color: String(edge.color || '#24ffd2')
+        })).filter(edge => edge.source && edge.target)
+      };
+    }
+
+    function filterPayload(payload) {
+      if (!payload || activeFilter === 'all') return payload;
+      const nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+      const edges = Array.isArray(payload.edges) ? payload.edges : [];
+      const byId = new Map(nodes.map(node => [node.id, node]));
+      const outgoing = new Map();
+      edges.forEach(edge => {
+        if (!outgoing.has(edge.source)) outgoing.set(edge.source, []);
+        outgoing.get(edge.source).push(edge.target);
+      });
+
+      const include = new Set(['hub']);
+      const addDescendants = startId => {
+        if (!byId.has(startId) || include.has(startId)) return;
+        const queue = [startId];
+        while (queue.length) {
+          const id = queue.shift();
+          if (!byId.has(id) || include.has(id)) continue;
+          include.add(id);
+          (outgoing.get(id) || []).forEach(childId => queue.push(childId));
+        }
+      };
+
+      if (activeFilter === 'local') addDescendants('cat-local');
+      if (activeFilter === 'session') addDescendants('cat-session');
+      if (activeFilter === 'ob1') addDescendants('cat-ob1');
+      if (activeFilter === 'tasks') {
+        include.add('cat-local');
+        addDescendants('todos-index');
+        addDescendants('reminders-index');
+      }
+
+      const filteredNodes = nodes.filter(node => include.has(node.id));
+      const filteredEdges = edges.filter(edge => include.has(edge.source) && include.has(edge.target));
+      return { nodes: filteredNodes, edges: filteredEdges };
+    }
+
+    function normalizeInsights(value) {
+      if (!Array.isArray(value)) return [];
+      return value.slice(0, 6).map(item => {
+        if (typeof item === 'string') {
+          return { label: '', value: item, meta: '' };
+        }
+        return {
+          label: String(item?.label || '').trim(),
+          value: String(item?.value || '').trim(),
+          meta: String(item?.meta || '').trim()
+        };
+      }).filter(item => item.label || item.value || item.meta);
+    }
+
+    function renderTooltip(node) {
+      tipTitle.textContent = node.label;
+      tipDetail.textContent = node.detail || node.type;
+      tipInsights.replaceChildren();
+
+      const insights = Array.isArray(node.insights) ? node.insights : [];
+      insights.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'tip-row';
+        if (item.label) {
+          const title = document.createElement('div');
+          title.className = 'tip-row-title';
+          title.textContent = item.label;
+          row.appendChild(title);
+        }
+        if (item.value) {
+          const text = document.createElement('div');
+          text.className = 'tip-row-text';
+          text.textContent = item.value;
+          row.appendChild(text);
+        }
+        if (item.meta) {
+          const meta = document.createElement('div');
+          meta.className = 'tip-row-meta';
+          meta.textContent = item.meta;
+          row.appendChild(meta);
+        }
+        tipInsights.appendChild(row);
+      });
+    }
+
+    function hexToRgba(hex, alpha) {
+      const clean = String(hex || '#24ffd2').replace('#', '');
+      const value = clean.length === 3
+        ? clean.split('').map(char => char + char).join('')
+        : clean.padEnd(6, '0').slice(0, 6);
+      const number = Number.parseInt(value, 16);
+      const r = (number >> 16) & 255;
+      const g = (number >> 8) & 255;
+      const b = number & 255;
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+
+    function clamp(value, min, max, fallback) {
+      return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+    }
+
+    function easeOutCubic(progress) {
+      const value = clamp(progress, 0, 1, 0);
+      return 1 - Math.pow(1 - value, 3);
+    }
+
+    function hash01(value) {
+      let hash = 2166136261;
+      const text = String(value || '');
+      for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      return ((hash >>> 0) % 10000) / 10000;
+    }
+
+    async function startCanvasFallback() {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+	      const pointerState = { x: -9999, y: -9999 };
+	      let payload = normalizePayload(FALLBACK_PAYLOAD);
+      let projected = [];
+      let stars = [];
+      let fallbackView = { x: 0, y: 0, zoom: 1 };
+      const fallbackNodeBirths = new Map();
+      let fallbackGraphHasLoaded = false;
+
+      rebuildCurrentGraph = () => {};
+      focusCurrentGraphNode = nodeId => {
+        focusedNodeId = nodeId;
+        return true;
+      };
+
+      container.appendChild(canvas);
+      resizeFallback();
+      refreshFallbackPayload();
+      window.setInterval(refreshFallbackPayload, REFRESH_MS);
+      window.addEventListener('resize', resizeFallback);
+      window.addEventListener('pointermove', event => {
+        pointerState.x = event.clientX;
+        pointerState.y = event.clientY;
+        tooltip.style.left = `${Math.min(window.innerWidth - 28, event.clientX + 14)}px`;
+        tooltip.style.top = `${Math.min(window.innerHeight - 28, event.clientY + 14)}px`;
+      });
+      window.addEventListener('pointerleave', () => {
+        pointerState.x = -9999;
+        pointerState.y = -9999;
+        tooltip.classList.remove('visible');
+      });
+      window.addEventListener('dblclick', () => {
+        const active = projected.find(node => distance(pointerState.x, pointerState.y, node.x, node.y) < node.radius + 8);
+        if (!active) return;
+        focusedNodeId = active.id;
+        setSearchStatus(`Focused: ${active.label}`);
+      });
+      requestAnimationFrame(drawFallback);
+
+      async function refreshFallbackPayload() {
+        try {
+	          const response = await fetch(`${LIVE_ENDPOINT}?t=${Date.now()}`, { cache: 'no-store' });
+	          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+	          payload = normalizePayload(await response.json());
+          recordFallbackBirths(payload);
+          latestPayload = payload;
+          applyInitialSearch();
+	          sourceState.textContent = 'live vault';
+	        } catch {
+	          payload = normalizePayload(FALLBACK_PAYLOAD);
+          recordFallbackBirths(payload);
+          latestPayload = payload;
+          applyInitialSearch();
+	          sourceState.textContent = 'mock payload';
+	        }
+	      }
+
+      function recordFallbackBirths(nextPayload) {
+        const nodes = Array.isArray(nextPayload?.nodes) ? nextPayload.nodes : [];
+        const currentIds = new Set(nodes.map(node => String(node.id || '')).filter(Boolean));
+        nodes.forEach(node => {
+          const id = String(node.id || '');
+          if (fallbackGraphHasLoaded && node.type === 'item' && id && !fallbackNodeBirths.has(id)) {
+            fallbackNodeBirths.set(id, performance.now());
+          }
+        });
+        Array.from(fallbackNodeBirths.keys()).forEach(id => {
+          if (!currentIds.has(id)) fallbackNodeBirths.delete(id);
+        });
+        fallbackGraphHasLoaded = true;
+      }
+
+      function resizeFallback() {
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(window.innerHeight * dpr);
+        canvas.style.width = `${window.innerWidth}px`;
+        canvas.style.height = `${window.innerHeight}px`;
+        stars = Array.from({ length: 360 }, () => ({
+          x: Math.random() * window.innerWidth,
+          y: Math.random() * window.innerHeight,
+          r: Math.random() * 1.4 + 0.25,
+          a: Math.random() * 0.7 + 0.18
+        }));
+      }
+
+      function drawFallback(time = 0) {
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        const center = { x: width / 2, y: height / 2 };
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = '#000005';
+        ctx.fillRect(0, 0, width, height);
+
+        const nebula = ctx.createRadialGradient(center.x - width * 0.18, center.y - height * 0.08, 0, center.x, center.y, Math.max(width, height) * 0.72);
+        nebula.addColorStop(0, 'rgba(36, 255, 210, 0.16)');
+        nebula.addColorStop(0.42, 'rgba(64, 128, 255, 0.07)');
+        nebula.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = nebula;
+        ctx.fillRect(0, 0, width, height);
+
+        stars.forEach(star => {
+          ctx.globalAlpha = star.a * (0.72 + Math.sin(time * 0.001 + star.x) * 0.22);
+          ctx.fillStyle = '#eaffff';
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.globalAlpha = 1;
+
+	        projected = projectFallbackNodes(filterPayload(payload), center, width, height, time);
+        const focusNode = focusedNodeId ? projected.find(node => node.id === focusedNodeId) : null;
+        const targetView = focusNode
+          ? { x: center.x - focusNode.x, y: center.y - focusNode.y, zoom: focusNode.type === 'item' ? 1.72 : 1.42 }
+          : { x: 0, y: 0, zoom: 1 };
+        fallbackView.x += (targetView.x - fallbackView.x) * 0.08;
+        fallbackView.y += (targetView.y - fallbackView.y) * 0.08;
+        fallbackView.zoom += (targetView.zoom - fallbackView.zoom) * 0.08;
+        projected = projected.map(node => ({
+          ...node,
+          x: center.x + ((node.x + fallbackView.x) - center.x) * fallbackView.zoom,
+          y: center.y + ((node.y + fallbackView.y) - center.y) * fallbackView.zoom,
+          radius: node.radius * fallbackView.zoom
+        }));
+        const nodeById = new Map(projected.map(node => [node.id, node]));
+        const edges = Array.isArray(payload.edges) ? payload.edges : [];
+
+        edges.forEach(edge => {
+          const source = nodeById.get(edge.source);
+          const target = nodeById.get(edge.target);
+          if (!source || !target) return;
+          ctx.strokeStyle = hexToRgba(edge.color || source.color, 0.22);
+          ctx.lineWidth = source.type === 'hub' ? 1.2 : 0.7;
+          ctx.beginPath();
+          ctx.moveTo(source.x, source.y);
+          ctx.lineTo(target.x, target.y);
+          ctx.stroke();
+
+          const flow = ((time * 0.00016) + hash01(`${source.id}-${target.id}`)) % 1;
+          const px = source.x + (target.x - source.x) * flow;
+          const py = source.y + (target.y - source.y) * flow;
+          drawGlowPoint(px, py, edge.color || source.color, 2.1);
+        });
+
+	        projected.forEach(node => {
+	          const hover = distance(pointerState.x, pointerState.y, node.x, node.y) < node.radius + 8;
+          const focused = focusedNodeId === node.id;
+	          drawFallbackNode(node, hover || focused);
+	          if (isMainOrbNode(node) || hover || focused) drawFallbackLabel(node);
+	        });
+
+        const active = projected.find(node => distance(pointerState.x, pointerState.y, node.x, node.y) < node.radius + 8);
+        if (active) {
+          renderTooltip(active);
+          tooltip.classList.add('visible');
+        } else {
+          tooltip.classList.remove('visible');
+        }
+
+        requestAnimationFrame(drawFallback);
+      }
+
+      function projectFallbackNodes(rawPayload, center, width, height, time) {
+        const nodes = Array.isArray(rawPayload.nodes) ? rawPayload.nodes : FALLBACK_PAYLOAD.nodes;
+        const edges = Array.isArray(rawPayload.edges) ? rawPayload.edges : FALLBACK_PAYLOAD.edges;
+        const categories = nodes.filter(node => node.type === 'category');
+        const result = [];
+        const categoryPositions = new Map();
+        const parentByNode = new Map();
+
+        edges.forEach(edge => {
+          const source = nodes.find(node => node.id === edge.source);
+          const target = nodes.find(node => node.id === edge.target);
+          if (source?.type === 'category' && target?.type === 'leaf') {
+            parentByNode.set(target.id, source.id);
+          } else if (source && target?.type === 'item') {
+            parentByNode.set(target.id, source.id);
+          }
+        });
+
+        nodes.forEach((node, index) => {
+          const color = node.color || '#24ffd2';
+          const freshness = clamp(Number(node.freshness), 0.08, 1, 0.36);
+          const weight = clamp(Number(node.weight), 0.4, 1.8, 0.65);
+          const projectedNode = {
+            ...node,
+            color,
+            freshness,
+            weight,
+            radius: node.type === 'hub' ? 30 + weight * 9 : node.type === 'category' ? 19 + weight * 7 : node.type === 'item' ? 3.8 + weight * 4 : 6 + weight * 5,
+            x: center.x,
+            y: center.y
+          };
+
+	          if (node.type === 'hub') {
+            projectedNode.x = center.x - width * 0.04;
+            projectedNode.y = center.y - height * 0.02;
+	            result.push(projectedNode);
+	            return;
+	          }
+
+	          if (node.type === 'category') {
+	            const categoryIndex = Math.max(0, categories.findIndex(item => item.id === node.id));
+            const anchors = {
+              'cat-local': { x: center.x + width * 0.15, y: center.y + height * 0.1 },
+              'cat-session': { x: center.x - width * 0.16, y: center.y + height * 0.15 },
+              'cat-ob1': { x: center.x + width * 0.02, y: center.y - height * 0.2 }
+            };
+            const fallbackAngle = ((categoryIndex / Math.max(1, categories.length)) * Math.PI * 2) + 0.25;
+            const anchor = anchors[node.id] || {
+              x: center.x + Math.cos(fallbackAngle) * Math.min(width, height) * 0.24,
+              y: center.y + Math.sin(fallbackAngle) * Math.min(width, height) * 0.18
+            };
+            projectedNode.x = anchor.x + Math.sin(time * 0.0004 + categoryIndex) * 6;
+            projectedNode.y = anchor.y + Math.cos(time * 0.00045 + categoryIndex) * 5;
+	            categoryPositions.set(node.id, projectedNode);
+	            result.push(projectedNode);
+	            return;
+          }
+
+          const parentId = node.parentId || parentByNode.get(node.id) || categories[index % Math.max(1, categories.length)]?.id || 'cat-local';
+          const parent = result.find(item => item.id === parentId) || categoryPositions.get(parentId) || { x: center.x, y: center.y };
+          const angle = hash01(`${node.id}:a`) * Math.PI * 2 + time * (node.type === 'item' ? 0.00009 : 0.00005);
+          const radius = node.type === 'item'
+            ? 18 + hash01(`${node.id}:r`) * Math.min(width, height) * 0.055
+            : 42 + hash01(`${node.id}:r`) * Math.min(width, height) * 0.13;
+          projectedNode.x = parent.x + Math.cos(angle) * radius + Math.sin(time * 0.001 + index) * 8;
+          projectedNode.y = parent.y + Math.sin(angle) * radius * 0.68 + Math.cos(time * 0.0012 + index) * 8;
+          const birthAt = fallbackNodeBirths.get(String(node.id || ''));
+          if (Number.isFinite(birthAt)) {
+            const age = time - birthAt;
+            if (age < NEW_MEMORY_ENTRY_MS) {
+              const progress = easeOutCubic(age / NEW_MEMORY_ENTRY_MS);
+              const startDistance = Math.min(width, height) * 0.24;
+              const startAngle = hash01(`${node.id}:birth`) * Math.PI * 2;
+              const startX = parent.x + Math.cos(startAngle) * startDistance;
+              const startY = parent.y + Math.sin(startAngle) * startDistance * 0.68 - height * 0.08;
+              projectedNode.x = startX + (projectedNode.x - startX) * progress;
+              projectedNode.y = startY + (projectedNode.y - startY) * progress;
+              projectedNode.entryProgress = progress;
+            } else {
+              fallbackNodeBirths.delete(String(node.id || ''));
+            }
+          }
+          result.push(projectedNode);
+        });
+
+        return result;
+      }
+
+      function drawFallbackNode(node, hover) {
+        const pulse = 1 + Math.sin(performance.now() * 0.002 + hash01(node.id) * 6) * (0.03 + node.freshness * 0.05);
+        const arrivingGlow = Number.isFinite(node.entryProgress) ? 1 - node.entryProgress : 0;
+        const radius = node.radius * pulse * (hover ? 1.18 : 1) * (1 + arrivingGlow * 0.5);
+        const halo = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, radius * 1.9);
+        halo.addColorStop(0, hexToRgba(node.color, hover ? 0.2 : 0.12 + arrivingGlow * 0.08));
+        halo.addColorStop(0.54, hexToRgba(node.color, hover ? 0.08 : 0.04 + arrivingGlow * 0.04));
+        halo.addColorStop(1, hexToRgba(node.color, 0));
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, radius * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.48)';
+        ctx.shadowBlur = hover ? 12 : 7;
+        ctx.shadowOffsetY = Math.max(1, radius * 0.22);
+
+        const core = ctx.createRadialGradient(node.x - radius * 0.34, node.y - radius * 0.42, radius * 0.08, node.x, node.y, radius);
+        core.addColorStop(0, 'rgba(250, 255, 255, 0.96)');
+        core.addColorStop(0.22, hexToRgba(node.color, 0.94));
+        core.addColorStop(0.68, hexToRgba(node.color, 0.78));
+        core.addColorStop(1, 'rgba(2, 11, 18, 0.82)');
+        ctx.fillStyle = core;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+        ctx.strokeStyle = hexToRgba(node.color, hover ? 0.56 : 0.34);
+        ctx.lineWidth = Math.max(0.65, radius * 0.055);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawFallbackLabel(node) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(232, 254, 255, 0.9)';
+        ctx.shadowColor = node.color;
+        ctx.shadowBlur = 12;
+        ctx.font = node.type === 'hub' ? '700 12px Helvetica, Arial, sans-serif' : '600 10px Helvetica, Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(node.label || '').toUpperCase(), node.x, node.y + node.radius + 18);
+        ctx.restore();
+      }
+
+      function drawGlowPoint(x, y, color, radius) {
+        ctx.fillStyle = hexToRgba(color, 0.46);
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 4;
+        ctx.beginPath();
+        ctx.arc(x, y, radius * 0.78, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+
+      function hexToRgba(hex, alpha) {
+        const clean = String(hex || '#24ffd2').replace('#', '');
+        const value = clean.length === 3
+          ? clean.split('').map(char => char + char).join('')
+          : clean.padEnd(6, '0').slice(0, 6);
+        const number = Number.parseInt(value, 16);
+        const r = (number >> 16) & 255;
+        const g = (number >> 8) & 255;
+        const b = number & 255;
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+
+      function distance(x1, y1, x2, y2) {
+        return Math.hypot(x1 - x2, y1 - y2);
+      }
+    }
+  </script>
+</body>
+</html>

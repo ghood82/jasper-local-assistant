@@ -1,0 +1,3 @@
+# electron-updater reads this cache name from Contents/Resources/app-update.yml.
+# Feed authority comes only from the signed desktop/update-config.json.
+updaterCacheDirName: jasper-updates
