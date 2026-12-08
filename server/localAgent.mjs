@@ -32,6 +32,7 @@ import {
 } from './autonomyCore.mjs';
 import { createBrowserValidator } from './generatedApps/browserValidator.mjs';
 import { createGmailEmailStore } from './email/gmailConnector.mjs';
+import { createMacMailReader } from './email/macMailReader.mjs';
 import { createCompetitiveFeatureStore } from './competitiveExpansion.mjs';
 import { getOrchestrationStatus } from './orchestration/adapters.mjs';
 import { runWorkflow as runOrchestrationWorkflow, listWorkflows as listOrchestrationWorkflows } from './orchestration/langGraphRuntime.mjs';
@@ -13079,6 +13080,9 @@ function buildEmailStore() {
     },
     notificationCenter,
     localAgentBaseUrl: LOCAL_AGENT_BASE_URL,
+    // Email added to the Mac's Mail app, read with the Full Disk Access that
+    // reading texts already needs. JASPER_MAC_MAIL=0 turns it off.
+    macMail: createMacMailReader({ enabled: process.env.JASPER_MAC_MAIL !== '0' }),
   });
 }
 

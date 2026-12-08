@@ -178,6 +178,8 @@ function launchApp(appPath) {
     JASPER_GMAIL_CLIENT_SECRET: '',
     JASPER_GMAIL_OAUTH_CLIENT_JSON: '',
     JASPER_GMAIL_REDIRECT_URI: '',
+    // A clean package must not pick up the host Mac's own Mail app.
+    JASPER_MAC_MAIL: '0',
     JASPER_PROVIDER_CREDENTIAL_STORE: 'file',
     MAPBOX_TOKEN: '',
     OPENAI_API_KEY: '',

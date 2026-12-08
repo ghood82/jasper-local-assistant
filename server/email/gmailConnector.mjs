@@ -166,7 +166,7 @@ function normalizeSubject(value = '') {
 
 function categoryFor({ subject, body, labels, from, latestFromUser }) {
   const text = `${subject}\n${body}\n${from}\n${labels.join(' ')}`.toLowerCase();
-  if (/list-unsubscribe|unsubscribe|newsletter|digest|no-?reply|noreply|marketing|promotion/.test(text)) return 'newsletter_bulk';
+  if (/list-unsubscribe|unsubscribe|newsletter|mailing_list|digest|no-?reply|noreply|marketing|promotion/.test(text)) return 'newsletter_bulk';
   if (/invoice|receipt|billing|payment|paid|statement|subscription|order confirmation/.test(text)) return 'billing_receipt';
   if (/security|sign-?in|login|password|2fa|verification|verify|account alert/.test(text)) return 'security_account';
   if (/calendar|schedule|reschedule|availability|available|meeting|call|zoom|meet|tomorrow|today|next week/.test(text)) return 'scheduling';
@@ -232,6 +232,55 @@ function publicThreadSummary(account, thread = {}) {
     unread: labels.includes('UNREAD'),
     labels,
     messages,
+  };
+}
+
+// A thread read from the Mac's Mail app, in the shape Gmail threads take here.
+function macMailThreadSummary(thread = {}) {
+  const labels = [
+    'INBOX',
+    ...(thread.unread ? ['UNREAD'] : []),
+    ...(thread.flagged ? ['STARRED'] : []),
+    ...(thread.listMail ? ['MAILING_LIST'] : []),
+  ];
+  const messages = (Array.isArray(thread.messages) ? thread.messages : []).map(message => {
+    const subject = normalizeSubject(message.subject);
+    const from = String(message.from || '');
+    const body = String(message.body || '').slice(0, MAX_BODY_CHARS);
+    const messageId = String(message.messageIdHeader || '').trim();
+    return {
+      id: String(message.id || ''),
+      threadId: String(thread.threadId || ''),
+      labelIds: message.sent ? ['SENT'] : labels,
+      from,
+      to: String(message.to || ''),
+      cc: '',
+      subject,
+      date: String(message.date || ''),
+      internalDate: String(message.internalDate || ''),
+      snippet: String(message.snippet || '').trim(),
+      body,
+      bodyExcerpt: body.slice(0, MAX_PUBLIC_BODY_CHARS),
+      attachments: [],
+      untrustedScan: scanUntrustedText(`${subject}\n${from}\n${body}`),
+      ...(messageId ? { openUrl: `message://%3C${encodeURIComponent(messageId)}%3E` } : {}),
+    };
+  });
+  const latest = messages[messages.length - 1] || {};
+  const latestInbox = [...messages].reverse().find(message => !message.labelIds.includes('SENT')) || latest;
+  return {
+    threadId: String(thread.threadId || ''),
+    accountId: String(thread.accountId || ''),
+    subject: normalizeSubject(thread.subject || latestInbox.subject),
+    participants: unique(messages.flatMap(message => [message.from, message.to]).filter(Boolean)),
+    from: latest.from || '',
+    snippet: latestInbox.snippet || '',
+    receivedAt: String(thread.receivedAt || latest.internalDate || ''),
+    unread: Boolean(thread.unread),
+    labels,
+    messages,
+    source: 'mac-mail',
+    ...(latestInbox.openUrl ? { openUrl: latestInbox.openUrl } : {}),
   };
 }
 
@@ -393,6 +442,9 @@ export function createGmailEmailStore({
   oauthRequestTimeoutMs = 20_000,
   gmailRequestTimeoutMs = 20_000,
   log = message => console.warn(message),
+  // Reads the Mac's own Mail app (macMailReader.mjs). Used when no Gmail
+  // account is connected here, so Gmail added to Mail needs no Google setup.
+  macMail = null,
 } = {}) {
   if (!storageDir) throw new Error('Gmail email store requires storageDir.');
   if (typeof atomicWriteFile !== 'function') throw new Error('Gmail email store requires atomicWriteFile.');
@@ -500,6 +552,43 @@ export function createGmailEmailStore({
     if (!fileAccounts || typeof fileAccounts !== 'object') throw privateDataError('Gmail private account data is invalid.');
     return normalizeAccounts(fileAccounts, 'file');
   }
+
+  // Which email Jasper reads: Gmail accounts connected here come first; with
+  // none, the Mac's Mail app, when it has an inbox Jasper may read.
+  async function activeSource() {
+    const accounts = await readAccountsPrivate();
+    if (!macMail || accounts.some(account => account.connected)) return { kind: 'gmail', accounts };
+    const mail = await macMail.status();
+    if (!mail?.available) return { kind: 'gmail', accounts, macMail: mail || null };
+    return {
+      kind: 'mac-mail',
+      macMail: mail,
+      accounts: mail.accounts.map(account => ({
+        ...account,
+        connected: true,
+        source: 'mac-mail',
+        connectionGeneration: 0,
+        scopes: [],
+        lastSyncAt: '',
+      })),
+    };
+  }
+
+  function publicMacMailAccount(account) {
+    return {
+      accountId: account.accountId,
+      provider: 'mac-mail',
+      emailAddress: account.emailAddress,
+      displayName: account.displayName,
+      connected: true,
+      scopes: [],
+      lastSyncAt: '',
+      setupState: 'ready',
+      source: 'mac-mail',
+    };
+  }
+
+  const macMailOnly = "This email comes from the Mac's Mail app. Reply, send or archive it in Mail; Jasper only reads it there.";
 
   function publicAccount(account) {
     return {
@@ -633,6 +722,24 @@ export function createGmailEmailStore({
     const pendingAuthorizationCount = states.filter(item => new Date(item?.expiresAt || 0).getTime() > Date.now()).length + activeAuthorizations.size;
     const connected = accounts.filter(account => account.connected);
     const config = await oauthConfigWithSaved(args);
+    const mail = !connected.length && macMail ? await macMail.status() : null;
+    if (mail?.available) {
+      return {
+        ok: true,
+        message: mail.message,
+        provider: 'mac-mail',
+        pendingAuthorization: pendingAuthorizationCount > 0,
+        pendingAuthorizationCount,
+        configured: true,
+        ready: true,
+        setupState: 'ready',
+        userActionRequired: false,
+        ownerActionRequired: false,
+        accounts: mail.accounts.map(publicMacMailAccount),
+        macMail: { available: true, reason: 'ready', message: mail.message },
+        setup: setupPayload(config),
+      };
+    }
     const setupState = connected.length
       ? 'ready'
       : config.redirectUriRegistered === false
@@ -659,6 +766,7 @@ export function createGmailEmailStore({
       userActionRequired: setupState === 'approval-needed',
       ownerActionRequired: setupState === 'needs-app-setup' || setupState === 'redirect-uri-mismatch',
       accounts: accounts.map(publicAccount),
+      ...(mail ? { macMail: { available: false, reason: mail.reason, message: mail.message } } : {}),
       setup: setupPayload(config),
     };
   }
@@ -1096,8 +1204,21 @@ export function createGmailEmailStore({
   }
 
   async function listRecentThreads(args = {}) {
-    const accounts = (await readAccountsPrivate()).filter(account => account.connected);
-    if (!accounts.length) return { ok: false, message: 'No connected Gmail accounts. Configure JASPER_GMAIL_ACCOUNTS_JSON or the Gmail accounts file.', accounts: [] };
+    const source = await activeSource();
+    if (source.kind === 'mac-mail') {
+      const listing = await macMail.listThreads(args);
+      return { ...listing, threads: (listing.threads || []).map(macMailThreadSummary) };
+    }
+    const accounts = source.accounts.filter(account => account.connected);
+    if (!accounts.length) {
+      return {
+        ok: false,
+        message: source.macMail?.message
+          ? `No connected email. ${source.macMail.message}`
+          : 'No connected Gmail accounts. Configure JASPER_GMAIL_ACCOUNTS_JSON or the Gmail accounts file.',
+        accounts: [],
+      };
+    }
     const limit = clampNumber(args.limit, 1, 50, DEFAULT_LIMIT);
     const lookbackDays = clampNumber(args.lookbackDays || args.days, 1, 30, DEFAULT_LOOKBACK_DAYS);
     const query = String(args.query || `in:inbox newer_than:${lookbackDays}d`).trim();
@@ -1125,8 +1246,35 @@ export function createGmailEmailStore({
     return { ok: errors.length < accounts.length, message: `Loaded ${threads.length} Gmail thread${threads.length === 1 ? '' : 's'}.`, threads, errors };
   }
 
+  async function classifyMacMail(source, args) {
+    const accountById = new Map(source.accounts.map(account => [account.accountId, account]));
+    const listing = await listRecentThreads(args);
+    if (!listing.ok && !listing.threads?.length) return listing;
+    const items = (listing.threads || [])
+      .filter(thread => accountById.has(thread.accountId))
+      .map(thread => ({
+        ...classifyThread(accountById.get(thread.accountId), thread),
+        source: 'mac-mail',
+        ...(thread.openUrl ? { openUrl: thread.openUrl } : {}),
+      }))
+      .sort(sortTriage);
+    const cache = { updatedAt: nowIso(), query: args.query || '', source: 'mac-mail', items };
+    // persist: false (the background watch) leaves the dashboard's list alone.
+    if (args.persist !== false) await transactions.run('oauth', () => writeJson(triagePath, cache));
+    return {
+      ok: true,
+      message: `Classified ${items.length} email thread${items.length === 1 ? '' : 's'} from the Mac's Mail app.`,
+      updatedAt: cache.updatedAt,
+      items,
+      errors: listing.errors || [],
+      counts: digestCounts(items),
+    };
+  }
+
   async function classifyEmails(args = {}) {
-    const accounts = await readAccountsPrivate();
+    const source = await activeSource();
+    if (source.kind === 'mac-mail') return classifyMacMail(source, args);
+    const accounts = source.accounts;
     const accountById = new Map(accounts.map(account => [account.accountId, account]));
     const listing = await listRecentThreads(args);
     if (!listing.ok && !listing.threads?.length) return listing;
@@ -1165,11 +1313,12 @@ export function createGmailEmailStore({
 
   async function readDigest(args = {}) {
     const force = args.refresh === true || args.force === true;
-    const accounts = await readAccountsPrivate();
+    const source = await activeSource();
+    const accounts = source.accounts;
     if (!accounts.some(account => account.connected)) {
       return {
         ok: true,
-        message: 'No connected Gmail accounts. Configure Gmail to enable email triage.',
+        message: source.macMail?.message || 'No connected Gmail accounts. Configure Gmail to enable email triage.',
         updatedAt: nowIso(),
         setupRequired: true,
         items: [],
@@ -1206,7 +1355,18 @@ export function createGmailEmailStore({
   async function getThread(args = {}) {
     const threadId = String(args.threadId || args.id || '').trim();
     if (!threadId) return { ok: false, message: 'get_email_thread requires threadId.' };
-    const accounts = await readAccountsPrivate();
+    const source = await activeSource();
+    if (source.kind === 'mac-mail') {
+      const raw = await macMail.getThread({ threadId, accountId: args.accountId });
+      if (!raw) return { ok: false, message: "That email is no longer in the Mac's Mail app." };
+      const thread = macMailThreadSummary(raw);
+      return {
+        ok: true,
+        message: `Loaded email thread "${thread.subject}".`,
+        thread: { ...thread, messages: thread.messages.map(message => ({ ...message, body: undefined })) },
+      };
+    }
+    const accounts = source.accounts;
     const account = selectedConnectedAccount(accounts, args.accountId);
     if (!account) return { ok: false, message: 'Choose the exact connected Gmail account for this thread; omission is allowed only when exactly one account is connected.' };
     const thread = await fetchThread(account, threadId);
@@ -1224,10 +1384,18 @@ export function createGmailEmailStore({
   async function draftReply(args = {}) {
     const threadId = String(args.threadId || args.id || '').trim();
     if (!threadId) return { ok: false, message: 'draft_email_reply requires threadId.' };
-    const accounts = await readAccountsPrivate();
+    const source = await activeSource();
+    const accounts = source.accounts;
     const account = selectedConnectedAccount(accounts, args.accountId);
     if (!account) return { ok: false, message: 'Choose the exact connected Gmail account for this thread; omission is allowed only when exactly one account is connected.' };
-    const thread = await fetchThread(account, threadId);
+    let thread;
+    if (source.kind === 'mac-mail') {
+      const raw = await macMail.getThread({ threadId, accountId: account.accountId });
+      if (!raw) return { ok: false, message: "That email is no longer in the Mac's Mail app.", threadId, accountId: account.accountId };
+      thread = macMailThreadSummary(raw);
+    } else {
+      thread = await fetchThread(account, threadId);
+    }
     const triageItem = classifyThread(account, thread);
     const draft = createReplyDraft(thread, triageItem);
     if (!draft.ok) return { ok: false, ...draft, threadId, accountId: account.accountId };
@@ -1252,7 +1420,7 @@ export function createGmailEmailStore({
 
   async function mergeTriageItem(item) {
     return transactions.run('oauth', async () => {
-      const accounts = await readAccountsPrivate();
+      const { accounts } = await activeSource();
       if (!accounts.some(account => account.connected && account.accountId === item.accountId)) return;
       const cache = await readJson(triagePath, { updatedAt: nowIso(), items: [] }).catch(error => {
         if (error?.code === 'JASPER_DATALESS_FILE_UNAVAILABLE') return null;
@@ -1272,6 +1440,7 @@ export function createGmailEmailStore({
       const type = String(args.type || args.emailAction || args.actionType || '').trim();
       if (!type) return { ok: false, message: 'stage_email_action requires a type.' };
       if (['delete', 'forward'].includes(type)) return { ok: false, message: `${type} is not supported in email v1.` };
+      if (/^mail-/.test(String(args.accountId || '').trim())) return { ok: false, message: macMailOnly };
       if (!['create_draft', 'send_reply', 'send_draft', 'archive', 'label', 'mark_read'].includes(type)) {
         return { ok: false, message: `Unsupported email action "${type}".` };
       }

@@ -59,6 +59,10 @@ test('the Mac calendar loads by itself at start and asks the helper for its chos
   await expect.poll(() => reads.length).toBeGreaterThan(0);
   expect(reads[0]).toMatchObject({ calendarIds: [], calendarNames: [], lookAheadDays: 14 });
 
-  await sidebar.getByRole('button', { name: 'Calendar', exact: true }).click();
+  // The sidebar's Calendar link carries the number of events loaded, so its
+  // name reads "Calendar 1" once the start-up read has filled the dashboard.
+  const calendarLink = sidebar.getByRole('button', { name: /^Calendar\s*1$/ });
+  await expect(calendarLink).toBeVisible();
+  await calendarLink.click();
   await expect(page.getByText('Fixture planning sync').first()).toBeVisible();
 });

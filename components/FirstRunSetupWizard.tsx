@@ -85,6 +85,8 @@ type SetupReadiness = {
   elevenLabsReady: boolean;
   gmailReady: boolean;
   gmailConfigured: boolean;
+  // Email is read from the Mac's own Mail app rather than Gmail connected here.
+  emailFromMacMail: boolean;
   killSwitchOn: boolean;
   trustReady: boolean;
   permissionMatrix: any[];
@@ -119,6 +121,7 @@ const initialReadiness: SetupReadiness = {
   elevenLabsReady: false,
   gmailReady: false,
   gmailConfigured: false,
+  emailFromMacMail: false,
   killSwitchOn: false,
   trustReady: false,
   permissionMatrix: [],
@@ -310,6 +313,7 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
         elevenLabsReady,
         gmailReady: Boolean(email.ready || (Array.isArray(email.accounts) && email.accounts.some((account: any) => account?.connected))),
         gmailConfigured: Boolean(email.configured || email.setup?.clientIdConfigured || email.ready),
+        emailFromMacMail: email.provider === 'mac-mail' && Boolean(email.ready),
         killSwitchOn: Boolean(trust.security?.killSwitch),
         trustReady: trustResult.status === 'fulfilled' && typeof trust.security?.killSwitch === 'boolean',
         permissionMatrix: Array.isArray(nativeContext.permissionMatrix) ? nativeContext.permissionMatrix : [],
@@ -779,14 +783,16 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
       required: false,
       complete: readiness.gmailReady,
       attention: readiness.gmailConfigured,
-      status: readiness.gmailReady ? 'Gmail ready' : readiness.gmailConfigured ? 'Approval needed' : 'Optional',
-      description: readiness.gmailReady
+      status: readiness.emailFromMacMail ? 'Email ready' : readiness.gmailReady ? 'Gmail ready' : readiness.gmailConfigured ? 'Approval needed' : 'Optional',
+      description: readiness.emailFromMacMail
+        ? "Jasper reads your inbox from the Mac's Mail app. Reply and archive in Mail."
+        : readiness.gmailReady
         ? 'Gmail is connected. Use a read-only digest before trying staged actions.'
         : 'Gmail, Calendar, Wave, and other services are optional. Connect only what you use.',
       detail: "Jasper should not ask a normal user to create Google Cloud credentials. If Gmail setup says the app is not ready, the Jasper owner needs to fix OAuth.",
       actions: (
         <>
-          <button type="button" disabled={!readiness.gmailConfigured && !readiness.gmailReady} onClick={() => runAction('gmail', onConnectGmail)} className="jasper-setup-button secondary">
+          <button type="button" disabled={readiness.emailFromMacMail || (!readiness.gmailConfigured && !readiness.gmailReady)} onClick={() => runAction('gmail', onConnectGmail)} className="jasper-setup-button secondary">
             {busyAction === 'gmail' ? 'Opening' : 'Connect Gmail'}
           </button>
           <button

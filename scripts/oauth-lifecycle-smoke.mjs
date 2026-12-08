@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { createGmailEmailStore } from '../server/email/gmailConnector.mjs';
+import { createMacMailReader } from '../server/email/macMailReader.mjs';
 import { createOffboardingDeletion, deletionTargets, DELETE_PHRASE } from '../server/offboardingDeletion.mjs';
 import { appConfigPath } from '../server/memory/storageConfig.mjs';
 import { redact } from '../server/security/logRedact.mjs';
@@ -489,7 +490,7 @@ try {
     await fs.mkdir(path.dirname(accountPath), { recursive: true }); await fs.writeFile(accountPath, '[]');
     const checked = [];
     const context = vm.createContext({
-      createGmailEmailStore, EMAIL_STORAGE_DIR: dir, process: { env: {} }, createId: prefix => `${prefix}_agent`, notificationCenter: null, LOCAL_AGENT_BASE_URL: 'http://127.0.0.1:8787',
+      createGmailEmailStore, createMacMailReader, EMAIL_STORAGE_DIR: dir, process: { env: {} }, createId: prefix => `${prefix}_agent`, notificationCenter: null, LOCAL_AGENT_BASE_URL: 'http://127.0.0.1:8787',
       atomicWriteFile: async () => { violations.push('Unavailable connection data must not be replaced'); },
       // An evicted iCloud placeholder whose download fails.
       isDatalessFile: async file => { checked.push(path.basename(file)); return true; },

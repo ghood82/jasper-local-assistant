@@ -1181,6 +1181,12 @@ type EmailWidgetState = {
   // The owner's own Google sign-in file: whether Gmail is waiting for one,
   // whether one is saved, and the address Google must send people back to.
   ownGoogleClient: { needed: boolean; saved: boolean; redirectUri: string };
+  // Where the mail comes from: Gmail connected to Jasper, or the Mac's own
+  // Mail app (any account added in System Settings › Internet Accounts).
+  source: 'gmail' | 'mac-mail';
+  // Why the Mac's Mail app can't be read yet ('' when that's not known).
+  macMailReason: string;
+  macMailMessage: string;
   updatedAt: string;
   counts: {
     total: number;
@@ -1201,6 +1207,9 @@ const emailEmptyState: EmailWidgetState = {
   pendingAuthorization: false,
   statusUnavailable: false,
   ownGoogleClient: { needed: false, saved: false, redirectUri: '' },
+  source: 'gmail',
+  macMailReason: '',
+  macMailMessage: '',
   updatedAt: '',
   counts: { total: 0, urgent: 0, needsReply: 0, draftsReady: 0, fyi: 0 },
   items: [],
@@ -1271,6 +1280,9 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
         saved: !IS_PACKAGED_APP && status.setup?.oauthClientSource === 'saved',
         redirectUri: String(status.setup?.redirectUri || ''),
       };
+      const source: EmailWidgetState['source'] = status.provider === 'mac-mail' ? 'mac-mail' : 'gmail';
+      const macMailReason = status.macMail && status.macMail.available === false ? String(status.macMail.reason || '') : '';
+      const macMailMessage = macMailReason ? String(status.macMail?.message || '') : '';
       if (!connected) {
         setState(current => ({
           ...current,
@@ -1282,6 +1294,9 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
           pendingAuthorization,
           statusUnavailable: false,
           ownGoogleClient,
+          source,
+          macMailReason,
+          macMailMessage,
           stagedAction: null,
           updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           counts: emailEmptyState.counts,
@@ -1289,7 +1304,7 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
         }));
         return;
       }
-      setState(current => ({ ...current, connected, pendingAuthorization, statusUnavailable: false, ownGoogleClient }));
+      setState(current => ({ ...current, connected, pendingAuthorization, statusUnavailable: false, ownGoogleClient, source, macMailReason, macMailMessage }));
       const digest = await executeLocalAgentAction('read_email_digest', { limit: 5, refresh: force }, 20000);
       if (epoch !== refreshEpoch.current) return;
       setState(current => ({
@@ -1463,6 +1478,9 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
   };
 
   const showGoogleSignInFile = !state.connected && !state.statusUnavailable && (state.ownGoogleClient.needed || state.ownGoogleClient.saved);
+  const fromMacMail = state.connected && state.source === 'mac-mail';
+  // Only on a Mac whose helper can use Mail: not on other systems or when it's turned off.
+  const showMacMailSetup = !state.connected && !state.statusUnavailable && Boolean(state.macMailReason) && !['not-mac', 'off'].includes(state.macMailReason);
 
   return (
     <div className={`${WIDGET_CARD} min-h-0 ${className}`}>
@@ -1471,7 +1489,7 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
           <span className="jx-dot" style={{ background: state.connected ? 'var(--jx-green)' : 'var(--jx-orange)' }} aria-hidden="true" />
           <div className="min-w-0">
             <h3 className="jx-headline truncate">Inbox</h3>
-            <p className="jx-caption mt-0.5 truncate">{state.connected ? 'Gmail priority queue' : 'Gmail setup'}</p>
+            <p className="jx-caption mt-0.5 truncate">{fromMacMail ? 'From the Mac’s Mail app' : state.connected ? 'Gmail priority queue' : 'Email setup'}</p>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
@@ -1480,7 +1498,7 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
               {busy === 'cancel-gmail' ? 'Cancelling' : 'Cancel sign-in'}
             </button>
           )}
-          {state.connected && (
+          {state.connected && !fromMacMail && (
             <button
               type="button"
               onClick={disconnectGmail}
@@ -1539,6 +1557,17 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
               </button>
               <p className="jx-caption mt-2">The file stays on this Mac, in Jasper’s private Gmail folder.</p>
             </>
+          )}
+        </div>
+      )}
+      {showMacMailSetup && (
+        <div role="group" aria-label="Use the Mac's Mail app" className="jx-inset mx-5 mb-2 p-4">
+          <p className="text-[13px] font-semibold">Easiest: add your email to the Mac’s Mail app</p>
+          <p className="jx-caption mt-1">
+            In System Settings › Internet Accounts, add Google (or any email account) and turn on Mail. Jasper reads your inbox from there. No Google Cloud setup.
+          </p>
+          {['no-access', 'unreadable'].includes(state.macMailReason) && state.macMailMessage && (
+            <p className="jx-caption mt-2" style={{ color: 'var(--jx-orange)' }}>{state.macMailMessage}</p>
           )}
         </div>
       )}
@@ -1620,8 +1649,17 @@ export const EmailPriorityWidget: React.FC<{ className?: string }> = ({ classNam
             <div className="mt-3 flex flex-wrap gap-1.5">
               <button type="button" onClick={() => viewThread(item)} disabled={Boolean(busy)} className="jx-button jx-button-secondary">View</button>
               <button type="button" onClick={() => draftReply(item)} disabled={Boolean(busy) || item.injectionFlagged} className="jx-button jx-button-secondary">Draft</button>
-              <button type="button" onClick={() => stageSend(item)} disabled={Boolean(busy) || item.injectionFlagged || !item.needsReply} className="jx-button jx-button-secondary">Stage send</button>
-              <button type="button" onClick={() => stageArchive(item)} disabled={Boolean(busy)} className="jx-button jx-button-secondary">Archive</button>
+              {item.source === 'mac-mail' ? (
+                // Mail sends and archives its own mail; Jasper only reads it.
+                typeof item.openUrl === 'string' && item.openUrl.startsWith('message://') && (
+                  <a href={item.openUrl} className="jx-button jx-button-secondary">Open in Mail</a>
+                )
+              ) : (
+                <>
+                  <button type="button" onClick={() => stageSend(item)} disabled={Boolean(busy) || item.injectionFlagged || !item.needsReply} className="jx-button jx-button-secondary">Stage send</button>
+                  <button type="button" onClick={() => stageArchive(item)} disabled={Boolean(busy)} className="jx-button jx-button-secondary">Archive</button>
+                </>
+              )}
             </div>
           </div>
         ))}

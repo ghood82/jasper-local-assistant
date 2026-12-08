@@ -14,7 +14,7 @@ export const PROACTIVE_SOURCES = ['calendar', 'email', 'messages', 'wave', 'team
 
 const SOURCE_LABELS = {
   calendar: 'your Mac Calendar',
-  email: 'your Gmail',
+  email: 'your email',
   messages: 'your text messages',
   wave: 'your Wave meetings',
   teams: 'Microsoft Teams',
