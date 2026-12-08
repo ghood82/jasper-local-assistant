@@ -38,16 +38,46 @@ const KIND_LABELS = {
   mapboxToken: 'personal Mapbox token marker',
 };
 
-const EMAIL_PATTERN = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g;
-const DOMAIN_PATTERN = /[a-z0-9-]+(?:\.[a-z0-9-]+)+/g;
+// One character class per pattern, so scanning stays linear: release files
+// include long unbroken runs (minified code, encoded data).
+const TOKEN_PATTERN = /[a-z0-9._%+@-]+/g;
 const WORD_PATTERN = /[a-z0-9]+/g;
 const MAPBOX_TOKEN_PATTERN = /pk\.(eyJ[A-Za-z0-9_-]+)/g;
 
+// A domain and its parent domains, up to five labels.
 const domainSuffixes = domain => {
   const parts = domain.split('.').filter(Boolean);
   const suffixes = [];
-  for (let i = 0; i < parts.length - 1; i += 1) suffixes.push(parts.slice(i).join('.'));
+  for (let i = Math.max(0, parts.length - 5); i < parts.length - 1; i += 1) suffixes.push(parts.slice(i).join('.'));
   return suffixes;
+};
+
+const emailsAndDomains = text => {
+  const emails = new Set();
+  const domains = new Set();
+  for (const token of new Set(text.match(TOKEN_PATTERN) || [])) {
+    const atParts = token.split('@');
+    for (let i = 1; i < atParts.length; i += 1) {
+      const host = atParts[i].match(/^[a-z0-9.-]*/)[0].split('.').filter(Boolean).join('.');
+      if (atParts[i - 1] && host.includes('.')) emails.add(`${atParts[i - 1]}@${host}`);
+    }
+    for (const piece of token.split(/[_%+@]+/)) {
+      if (piece.includes('.')) for (const suffix of domainSuffixes(piece)) domains.add(suffix);
+    }
+  }
+  return { emails, domains };
+};
+
+// Release files repeat the same words constantly; hash each one once.
+const hashCache = new Map();
+const cachedHash = value => {
+  let hash = hashCache.get(value);
+  if (!hash) {
+    if (hashCache.size >= 500000) hashCache.clear();
+    hash = markerHash(value);
+    hashCache.set(value, hash);
+  }
+  return hash;
 };
 
 const mapboxAccounts = text => {
@@ -72,15 +102,16 @@ export function findPrivateMarkers(text, markers = PRIVATE_RELEASE_MARKERS) {
   const check = (kind, values, label = KIND_LABELS[kind]) => {
     if (!sets[kind]?.size) return;
     for (const value of values) {
-      if (sets[kind].has(markerHash(value))) {
+      if (sets[kind].has(cachedHash(value))) {
         found.add(label);
         return;
       }
     }
   };
 
-  check('email', new Set(lower.match(EMAIL_PATTERN) || []));
-  check('domain', new Set((lower.match(DOMAIN_PATTERN) || []).flatMap(domainSuffixes)));
+  const { emails, domains } = emailsAndDomains(lower);
+  check('email', emails);
+  check('domain', domains);
   check('word', new Set(lower.match(WORD_PATTERN) || []));
   check('word', mapboxAccounts(source), KIND_LABELS.mapboxToken);
   return [...found];

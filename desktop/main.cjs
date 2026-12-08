@@ -19,6 +19,7 @@ const offlineHelp = createOfflineHelp({ BrowserWindow, session, dialog });
 const releaseIdentity = require('./releaseIdentity.cjs');
 const { DesktopUpdates, waitForOwnedHelper, createVersionedMacUpdater } = require('./updates.cjs');
 const { UpdateError } = require('./updatePolicy.cjs');
+const { ReleaseNotice } = require('./releaseNotice.cjs');
 const readinessDiagnostics = require('./readinessDiagnostics.cjs');
 const { evaluationEnabled, sameOrigin, trustedFrame, mediaAllowed, redactEvaluationToken } = require('./barehandsSecurity.cjs');
 const barehandsEvaluation = evaluationEnabled(process.env, app.isPackaged);
@@ -95,7 +96,7 @@ function installApplicationMenu() {
           label: APP_NAME,
           submenu: [
             { role: 'about', label: `About ${APP_NAME}` },
-            { label: 'Updates…', click: () => { void desktopUpdates?.show(); } },
+            { label: 'Check for Updates…', click: () => { void showUpdates(); } },
             { type: 'separator' },
             { role: 'hide', label: `Hide ${APP_NAME}` },
             { role: 'hideOthers' },
@@ -180,6 +181,20 @@ let setupWindowReady = false;
 let setupWindowCanClose = false;
 let staticServer = null;
 let desktopUpdates = null;
+let releaseNotice = null;
+
+// Signed builds with an enabled feed use the in-app updater. Every other build
+// (including unsigned GitHub betas) gets a notice with a Download button.
+async function signedUpdatesEnabled(appRoot) {
+  if (!appRoot) return false;
+  try { return JSON.parse(await fsp.readFile(path.join(appRoot, 'desktop/update-config.json'), 'utf8')).enabled === true; }
+  catch { return false; }
+}
+
+async function showUpdates() {
+  if (await signedUpdatesEnabled(lastAppRoot)) return desktopUpdates?.show();
+  return releaseNotice?.checkNow();
+}
 let localAgent = null;
 let expectedBuildIdentity = null;
 let startupBuildIdentity = null;
@@ -1615,6 +1630,12 @@ async function start() {
       }
     },
   });
+  releaseNotice = new ReleaseNotice({ app, dialog, shell, currentVersion: expectedBuildIdentity.version,
+    stateDir: app.getPath('userData'), log });
+  if (app.isPackaged && !(await signedUpdatesEnabled(appRoot))) {
+    // A quiet daily check after start-up settles; it only ever offers a Download button.
+    setTimeout(() => { void releaseNotice.checkInBackground().catch(() => {}); }, 20000).unref?.();
+  }
   const localAgentHealthy = await ensureHelperWithRetry({
     ensure: async attempt => {
       if (app.isQuitting) return false;

@@ -173,9 +173,19 @@ await fs.writeFile(cleanInstallChecklistPath, cleanInstallChecklist(), 'utf8');
 await fs.writeFile(dependencyInventoryPath, `${JSON.stringify(dependencyInventory.inventory, null, 2)}${os.EOL}`, 'utf8');
 await fs.writeFile(dependencyNoticesPath, dependencyInventory.notices, 'utf8');
 await assertReleasePrivacy(packagedAppRoot);
+// Packaging edits Info.plist after Electron's linker signature, which leaves
+// the bundle's signature broken, and macOS calls a downloaded app with a
+// broken signature "damaged" with no Open Anyway. Seal the whole bundle with
+// an ad-hoc signature; Developer ID signing replaces it for signed releases.
+await run('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+await run('codesign', ['--verify', '--deep', '--strict', appPath]);
 await run('ditto', ['-c', '-k', '--norsrc', '--keepParent', outputName, zipPath], {
   cwd: releaseRoot,
 });
+// The DMG is made from this folder: give testers an Applications shortcut to
+// drag Jasper onto. Added after the zip, which keeps only the app and notes.
+await fs.rm(path.join(outputDir, 'Applications'), { force: true });
+await fs.symlink('/Applications', path.join(outputDir, 'Applications'));
 
 const releaseManifest = await buildReleaseManifest({ dependencyInventory });
 await fs.writeFile(releaseManifestPath, `${JSON.stringify(releaseManifest, null, 2)}${os.EOL}`, 'utf8');

@@ -1,5 +1,25 @@
 # Jasper update channel
 
+## Unsigned builds: GitHub release notice
+
+Builds without an enabled signed feed (including the unsigned GitHub betas) use
+`desktop/releaseNotice.cjs` instead of the updater below. A packaged build
+checks `https://api.github.com/repos/ghood82/jasper-local-assistant/releases`
+at most once a day, 20 seconds after start-up, and whenever the tester chooses
+**Check for Updates…**. If a published (non-draft) release has a newer
+SemVer tag such as `v0.1.0-beta.2`, Jasper shows its notes with **Download**
+and **Later**. **Download** opens that release's `.dmg` for the Mac's
+architecture (or the release page) in the browser. Jasper itself downloads and
+installs nothing, and opens only links inside that repository's releases. A
+failed background check stays quiet. Development builds never check in the
+background. GitHub sees the request's IP address and the `Jasper-Update-Check`
+user agent.
+
+To ship an update: raise `version` in `package.json`, build the DMGs, and
+publish a GitHub release tagged `v<version>` with the DMGs attached.
+
+## Signed builds: in-app updater
+
 Status: local engineering candidate for the free beta. Feed configuration remains disabled. There is no hosted feed, signed update artifact, real upgrade/recovery result, or public promotion approval in this change.
 
 ## User behavior

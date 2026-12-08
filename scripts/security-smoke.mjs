@@ -170,4 +170,9 @@ try {
   assert(findPrivateMarkers('mapbox://styles/ownermapbox/abc', fake).includes('personal account or machine marker'));
   assert(findPrivateMarkers(`MAPBOX_TOKEN=${token}`, fake).includes('personal Mapbox token marker'));
   assert.deepEqual(findPrivateMarkers('owner@elsewhere.example privateexample', fake), [], 'no partial matches');
+  assert(findPrivateMarkers('mailto:owner@private.example.', fake).includes('personal email marker'), 'trailing punctuation');
+  const longRun = `${'a'.repeat(400000)} ${'b.'.repeat(100000)} owner@private.example`;
+  const startedAt = Date.now();
+  assert(findPrivateMarkers(longRun, fake).includes('personal email marker'));
+  assert(Date.now() - startedAt < 5000, 'long unbroken text scans in linear time');
 }

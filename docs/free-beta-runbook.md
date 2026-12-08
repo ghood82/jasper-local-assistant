@@ -100,9 +100,12 @@ clears the signing blocker in the manifest only after the artifact verifies.
 The tester archive `Jasper Alpha-clean-install-tester-packet.zip` is the only
 thing a tester should receive.
 
-The unsigned review build workflow (`.github/workflows/mac-alpha.yml`) can be
-dispatched from the GitHub Actions tab for a smoke artifact, but it is not a
-release artifact and must never be shared with testers.
+Unsigned beta (owner decision, 2026-12-08): until a Developer ID certificate
+exists, invited testers may receive the unsigned DMG from a GitHub release on
+the public repository. Testers open it with System Settings → Privacy &
+Security → Open Anyway (see the README). Unsigned builds learn about new
+releases through the GitHub release notice (`desktop/releaseNotice.cjs`), not
+the signed in-app updater.
 
 ## Step 5: clean-Mac test
 

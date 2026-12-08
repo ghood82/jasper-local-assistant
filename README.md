@@ -41,7 +41,31 @@ marked `private` to prevent accidental package publication.
 
 New here? Start with `docs/CODEBASE_MAP.md`.
 
+## Install The Beta App
+
+Beta testers can install Jasper without building it:
+
+1. Open the [latest release](https://github.com/ghood82/jasper-local-assistant/releases)
+   and download the `.dmg`. The beta runs on Macs with Apple silicon (M1 and
+   later).
+2. Open the `.dmg` and drag **Jasper Alpha** into **Applications**.
+3. Open Jasper from Applications. The beta is not signed by Apple, so macOS
+   says it can't verify Jasper and won't open it. Click **Done**.
+4. Open **System Settings → Privacy & Security**, scroll down to the message
+   about Jasper Alpha, and click **Open Anyway**. Confirm with your password.
+   You only need to do this once per version.
+5. Jasper's setup asks for your AI provider key and walks you through the
+   macOS permissions it needs.
+
+**Updates:** Jasper checks this repository once a day and from
+**Jasper Alpha → Check for Updates…**. When a new version is out it shows
+what changed and a **Download** button. Open the downloaded `.dmg`, drag
+Jasper into Applications, choose **Replace**, then repeat step 4. Your
+settings and memory stay on your Mac.
+
 ## Quick Start
+
+To run Jasper from source instead:
 
 Prerequisites:
 
