@@ -20,6 +20,7 @@ const releaseIdentity = require('./releaseIdentity.cjs');
 const { DesktopUpdates, waitForOwnedHelper, createVersionedMacUpdater } = require('./updates.cjs');
 const { UpdateError } = require('./updatePolicy.cjs');
 const { ReleaseNotice } = require('./releaseNotice.cjs');
+const { userToolPath } = require('./shellPath.cjs');
 const readinessDiagnostics = require('./readinessDiagnostics.cjs');
 const { evaluationEnabled, sameOrigin, trustedFrame, mediaAllowed, redactEvaluationToken } = require('./barehandsSecurity.cjs');
 const barehandsEvaluation = evaluationEnabled(process.env, app.isPackaged);
@@ -1530,6 +1531,10 @@ async function start() {
   configureAppStoragePaths();
   await createSetupWindowIfNeeded();
   setSetupStep('prerequisites', 'running', 'Checking this Mac.');
+  // Opened from Finder, the app can't see the person's own tools (claude, codex).
+  if (app.isPackaged && process.platform === 'darwin') {
+    process.env.PATH = await userToolPath();
+  }
   setSetupStep('prerequisites', 'complete', 'macOS app runtime is ready.');
 
   setSetupStep('app_bundle', 'running', 'Finding the bundled Jasper app files.');
