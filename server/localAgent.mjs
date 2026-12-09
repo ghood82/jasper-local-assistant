@@ -83,7 +83,7 @@ import {
 } from './orchestration/waveApiClient.mjs';
 import {
   detectWaveApp,
-  openWaveDesktopApp,
+  openWaveAppByName,
   waveDesktopStatus,
   waveStartRecording,
 } from './orchestration/waveDesktopClient.mjs';
@@ -6014,11 +6014,8 @@ async function openApp(args) {
   const mappedAppName = appMap[requested] || Object.entries(appMap).find(([key]) => requested.includes(key))?.[1];
 
   if (mappedAppName === 'Wave') {
-    const waveNames = ['wave', 'wave ai', 'wave ai desktop'];
-    if (waveNames.includes(normalizeAppLookup(rawRequested))) {
-      const app = await detectWaveApp();
-      if (app.installed) return openWaveDesktopApp(app);
-    }
+    const wave = await openWaveAppByName(rawRequested);
+    if (wave) return wave;
   } else if (mappedAppName) {
     await execFileAsync('open', ['-a', mappedAppName]);
     return { ok: true, message: `Opened ${mappedAppName}.` };

@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const {
   getWaveDesktopStatus,
+  openWaveAppByName,
   waveStartRecording,
 } = await import('../server/orchestration/waveDesktopClient.mjs');
 
@@ -55,6 +56,7 @@ for (const [available, override, expected, bundleId] of [
   [[legacyApp], '', legacyApp, 'com.ma.waveapp'],
   [[legacyApp, systemDesktop], '', systemDesktop, 'com.ma.waveapp.desktop'],
   [[systemDesktop, customApp], customApp, customApp, ''],
+  [[systemDesktop, customApp], customApp + '/', customApp, ''],
   [[systemDesktop], '/missing/Wave.app', systemDesktop, 'com.ma.waveapp.desktop'],
 ]) {
   const calls = [];
@@ -69,6 +71,19 @@ for (const [available, override, expected, bundleId] of [
   assert.equal(result.requiresManualStart, true);
   assert.equal(result.recordingStarted, false);
 }
+
+const openCalls = [];
+const appLaunch = {
+  env: {},
+  access: async candidate => { if (candidate !== systemDesktop) notFound(candidate); },
+  execFilePromise: async (command, args) => { openCalls.push([command, args]); },
+};
+const waveNames = ['Wave', 'the Wave app', 'Wave Desktop', 'Wave AI', 'Wave AI Desktop.app'];
+for (const name of waveNames) {
+  assert.equal((await openWaveAppByName(name, appLaunch)).app.path, systemDesktop);
+}
+assert.equal(await openWaveAppByName('Wave Link', appLaunch), null);
+assert.deepEqual(openCalls, waveNames.map(() => ['open', ['-a', systemDesktop]]));
 
 const missing = await getWaveDesktopStatus({ env: {}, access: notFound });
 assert.equal(missing.ready, false);

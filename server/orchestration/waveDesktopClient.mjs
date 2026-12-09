@@ -25,9 +25,9 @@ function cleanString(value) {
 }
 
 function appSearchPaths(env = process.env) {
-  const configuredPath = cleanString(env.WAVE_APP_PATH);
+  const configuredPath = cleanString(env.WAVE_APP_PATH).replace(/\/+$/, '');
   return [
-    configuredPath && path.isAbsolute(configuredPath) && configuredPath.endsWith('.app') ? configuredPath : '',
+    path.extname(configuredPath).toLowerCase() === '.app' ? path.resolve(configuredPath) : '',
     '/Applications/Wave AI Desktop.app',
     path.join(os.homedir(), 'Applications', 'Wave AI Desktop.app'),
     '/Applications/Wave.app',
@@ -118,7 +118,7 @@ function safeErrorMessage(error) {
 export async function detectWaveApp(env = process.env, access = fs.access) {
   for (const candidate of appSearchPaths(env)) {
     if (await canAccess(candidate, access)) {
-      const name = path.basename(candidate, '.app');
+      const name = path.basename(candidate, path.extname(candidate));
       const details = Object.hasOwn(WAVE_APP_DETAILS, name) ? WAVE_APP_DETAILS[name] : UNKNOWN_APP_DETAILS;
       return {
         installed: true,
@@ -137,9 +137,15 @@ export async function detectWaveApp(env = process.env, access = fs.access) {
   };
 }
 
-export async function openWaveDesktopApp(app, execFilePromise = execFileAsync, timeout = DEFAULT_TIMEOUT_MS) {
+async function openWaveDesktopApp(app, execFilePromise = execFileAsync, timeout = DEFAULT_TIMEOUT_MS) {
   await execFilePromise('open', ['-a', app.path], { timeout });
   return { ok: true, message: `Opened ${app.name}.`, app };
+}
+
+export async function openWaveAppByName(requested, { env = process.env, access = fs.access, execFilePromise = execFileAsync } = {}) {
+  if (!/^(?:the\s+)?wave(?:\s+ai)?(?:\s+desktop)?(?:[.\s]+app)?$/i.test(cleanString(requested))) return null;
+  const app = await detectWaveApp(env, access);
+  return app.installed ? openWaveDesktopApp(app, execFilePromise) : null;
 }
 
 async function detectWaveCli(env = process.env, access = fs.access) {
