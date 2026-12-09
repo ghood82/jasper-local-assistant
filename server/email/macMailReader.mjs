@@ -489,9 +489,10 @@ export function createMacMailReader({
       const entry = entryByMailbox.get(message.mailbox);
       if (!entry) continue;
       const threadId = threadIdFor(message);
-      const thread = threads.get(threadId) || { threadId, accountId: entry.accountId, entry, messages: [] };
+      const key = `${entry.accountId}:${threadId}`;
+      const thread = threads.get(key) || { threadId, accountId: entry.accountId, entry, messages: [] };
       thread.messages.push(message);
-      threads.set(threadId, thread);
+      threads.set(key, thread);
     }
     const result = [];
     for (const thread of threads.values()) {
@@ -528,8 +529,9 @@ export function createMacMailReader({
     }
   }
 
-  async function sentFor(state, columns, inboxMessages, sinceSeconds) {
-    const sentIds = state.accounts.flatMap(entry => entry.sentIds);
+  async function sentFor(state, accounts, inboxMessages, sinceSeconds) {
+    const columns = state.columns;
+    const sentIds = accounts.flatMap(entry => entry.sentIds);
     const conversations = [...new Set(inboxMessages.map(message => message.conversation).filter(value => Number.isInteger(value) && value !== 0))];
     if (!sentIds.length || !conversations.length || !has(columns, 'messages', 'conversation_id')) return [];
     const { select, joins, notDeleted } = selectColumns(columns);
@@ -547,7 +549,8 @@ export function createMacMailReader({
     const lookbackHours = clamp(parsedQuery.lookbackHours ?? (Number.isFinite(askedDays) ? askedDays * 24 : NaN), 1, 30 * 24, 7 * 24);
     const limit = clamp(args.limit, 1, 50, 25);
     const sinceSeconds = Math.floor(now() / 1000) - lookbackHours * 3600;
-    const accounts = args.accountId ? state.accounts.filter(entry => entry.accountId === args.accountId) : state.accounts;
+    const accounts = args.accountId === undefined ? state.accounts
+      : state.accounts.filter(entry => typeof args.accountId === 'string' && entry.accountId === args.accountId.trim());
     const inboxIds = accounts.flatMap(entry => entry.inboxIds);
     if (!inboxIds.length) return { ok: false, message: 'That Mail account is not on this Mac.', threads: [], errors: [], accounts: [] };
     const { select, joins, notDeleted } = selectColumns(state.columns);
@@ -562,7 +565,7 @@ export function createMacMailReader({
         return parsedQuery.words.every(word => text.includes(word));
       });
     }
-    const sentRows = await sentFor(state, state.columns, inboxMessages, sinceSeconds).catch(() => []);
+    const sentRows = await sentFor(state, accounts, inboxMessages, sinceSeconds).catch(() => []);
     const sentMessages = sentRows.map(row => messageFromRow(row, entryByMailbox.get(Number(row.mailbox)) || {}, { sent: true }));
     const threads = buildThreads(inboxMessages, sentMessages, entryByMailbox).slice(0, limit);
     await fillBodies(state, threads, limit);
@@ -571,7 +574,7 @@ export function createMacMailReader({
       message: `Loaded ${threads.length} email thread${threads.length === 1 ? '' : 's'} from the Mac's Mail app.`,
       threads,
       errors: [],
-      accounts: state.accounts.map(publicAccount),
+      accounts: accounts.map(publicAccount),
     };
   }
 
@@ -582,13 +585,22 @@ export function createMacMailReader({
     const conversation = id.match(/^mail-c(-?\d+)$/);
     const single = id.match(/^mail-m(\d+)$/);
     if (!conversation && !single) return null;
-    const entries = accountId ? state.accounts.filter(entry => entry.accountId === accountId) : state.accounts;
-    const mailboxIds = entries.flatMap(entry => [...entry.inboxIds, ...entry.sentIds]);
-    if (!mailboxIds.length) return null;
     const { select, joins, notDeleted } = selectColumns(state.columns);
     const where = conversation && has(state.columns, 'messages', 'conversation_id')
       ? `m.conversation_id = ${Number(conversation[1])}`
       : `m.ROWID = ${Number(single?.[1] || 0)}`;
+    let entries = accountId === undefined ? state.accounts
+      : state.accounts.filter(entry => typeof accountId === 'string' && entry.accountId === accountId.trim());
+    if (entries.length > 1) {
+      // An unqualified lookup from an older client works only when exactly
+      // one account owns a matching inbox thread.
+      const inboxIds = entries.flatMap(entry => entry.inboxIds);
+      const matches = await query(state.indexPath, `SELECT DISTINCT m.mailbox FROM messages m WHERE m.mailbox IN (${inboxIds.join(',')}) ${notDeleted} AND ${where};`);
+      const matchedIds = new Set(matches.map(row => Number(row.mailbox)));
+      entries = entries.filter(entry => entry.inboxIds.some(mailbox => matchedIds.has(mailbox)));
+    }
+    if (entries.length !== 1) return null;
+    const mailboxIds = [...entries[0].inboxIds, ...entries[0].sentIds];
     const rows = await query(state.indexPath, `SELECT ${select} FROM messages m ${joins} WHERE m.mailbox IN (${mailboxIds.join(',')}) ${notDeleted} AND ${where} ORDER BY m.date_received DESC LIMIT 20;`);
     const entryByMailbox = new Map();
     for (const entry of state.accounts) for (const mailboxId of entry.mailboxes.keys()) entryByMailbox.set(mailboxId, entry);

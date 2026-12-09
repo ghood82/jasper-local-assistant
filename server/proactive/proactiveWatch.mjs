@@ -9,6 +9,7 @@
 // voice model as a line to say, so it must carry no instructions.
 
 import fs from 'node:fs/promises';
+import { createTransactionQueue } from '../storageTransactions.mjs';
 
 export const PROACTIVE_SOURCES = ['calendar', 'email', 'messages', 'wave', 'teams'];
 
@@ -229,9 +230,12 @@ export function emailAlerts(items = [], seen = {}, { nowMs } = {}) {
     const receivedMs = parseMs(item.receivedAt);
     const receivedKey = Number.isFinite(receivedMs) ? new Date(receivedMs).toISOString() : String(item.receivedAt || '');
     const waitingNow = item.category === 'waiting_on_someone';
-    const before = seen[threadId];
-    nextSeen[threadId] = { receivedAt: receivedKey, waiting: waitingNow };
-    if (before && before.receivedAt === receivedKey) continue;
+    const accountThread = JSON.stringify([item.accountId || '', threadId]);
+    const before = seen[accountThread];
+    nextSeen[accountThread] = { receivedAt: receivedKey, waiting: waitingNow };
+    // Older snapshots had no account. Suppress unchanged messages during the
+    // upgrade, but never use an unscoped waiting status for a new reply.
+    if ((before || seen[threadId])?.receivedAt === receivedKey) continue;
     if (!Number.isFinite(receivedMs) || nowMs - receivedMs > DAY_MS) continue;
     if (item.injectionFlagged) continue;
 
@@ -252,7 +256,7 @@ export function emailAlerts(items = [], seen = {}, { nowMs } = {}) {
       alerts.push({
         ...base,
         kind: 'awaited_reply',
-        dedupeKey: `email:awaited:${threadId}:${receivedKey}`,
+        dedupeKey: `email:awaited:${accountThread}:${receivedKey}`,
         title: 'The reply you were waiting for',
         spokenText: `Heads up: there's a reply ${from} on the email thread you were waiting on.`,
         priority: 'normal',
@@ -263,7 +267,7 @@ export function emailAlerts(items = [], seen = {}, { nowMs } = {}) {
       alerts.push({
         ...base,
         kind: 'win',
-        dedupeKey: `email:win:${threadId}:${receivedKey}`,
+        dedupeKey: `email:win:${accountThread}:${receivedKey}`,
         title: 'Good news',
         spokenText: `Some good news: an email ${from} looks like a win. It's in your inbox.`,
         priority: 'normal',
@@ -277,7 +281,7 @@ export function emailAlerts(items = [], seen = {}, { nowMs } = {}) {
       alerts.push({
         ...base,
         kind: 'deadline',
-        dedupeKey: `email:deadline:${threadId}:${receivedKey}`,
+        dedupeKey: `email:deadline:${accountThread}:${receivedKey}`,
         title: 'Email with a deadline',
         spokenText: `Heads up: an email ${from} mentions a deadline. You can ask me to read it or draft a reply.`,
         priority: 'time_sensitive',
@@ -286,7 +290,7 @@ export function emailAlerts(items = [], seen = {}, { nowMs } = {}) {
       alerts.push({
         ...base,
         kind: 'needs_reply',
-        dedupeKey: `email:reply:${threadId}:${receivedKey}`,
+        dedupeKey: `email:reply:${accountThread}:${receivedKey}`,
         title: 'Email needs your reply',
         spokenText: `Heads up: an email ${from} looks like it needs your reply. You can ask me to draft one.`,
         priority: 'normal',
@@ -539,6 +543,8 @@ export function createProactiveWatch({
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
 } = {}) {
+  const transactions = createTransactionQueue();
+  const withState = operation => transactions.run(statePath, operation);
   let state = null;
   let timer = null;
   let running = null;
@@ -721,7 +727,7 @@ export function createProactiveWatch({
 
   function checkNow(options = {}) {
     if (running) return running;
-    running = runChecks(options).finally(() => { running = null; });
+    running = withState(() => runChecks(options)).finally(() => { running = null; });
     return running;
   }
 
@@ -766,12 +772,18 @@ export function createProactiveWatch({
     };
   }
 
-  async function status() {
-    await load();
-    return describeStatus();
+  function status() {
+    return withState(async () => {
+      await load();
+      return describeStatus();
+    });
   }
 
-  async function setEnabled({ enabled, source } = {}) {
+  function setEnabled(options = {}) {
+    return withState(() => updateEnabled(options));
+  }
+
+  async function updateEnabled({ enabled, source }) {
     await load();
     const value = Boolean(enabled);
     if (source) {
@@ -807,5 +819,15 @@ export function createProactiveWatch({
     return { ok: false, message: 'proactive_watch takes command: status, on, off or check_now (optionally with source: calendar, email, messages or wave).' };
   }
 
-  return { start, stop, checkNow, status, setEnabled, handleAction };
+  // Archive only after pending writes finish. Later reads start with fresh state.
+  function archiveForReset(archive) {
+    return withState(async () => {
+      const receipt = await archive(statePath);
+      state = null;
+      tick = 0;
+      return receipt;
+    });
+  }
+
+  return { start, stop, checkNow, status, setEnabled, handleAction, archiveForReset };
 }

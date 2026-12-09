@@ -171,3 +171,23 @@ export function composeMorningBriefingText(value, stories = [], generatedJoke = 
 
   return `${briefing} ${joke}`;
 }
+
+function looksLikeHtmlPayload(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) return true;
+  const head = new TextDecoder('utf-8', { fatal: false })
+    .decode(new Uint8Array(buffer, 0, Math.min(96, buffer.byteLength)))
+    .trimStart();
+  return /^<!doctype\s+html\b|^<html\b/i.test(head);
+}
+
+export async function readOptionalMorningAudioBuffer(response) {
+  if (!response || response.status === 404) return null;
+  if (!response.ok) throw new Error(`Morning intro audio request failed (${response.status}).`);
+  const contentType = String(response.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
+    return null;
+  }
+  const buffer = await response.arrayBuffer();
+  if (!buffer || buffer.byteLength === 0 || looksLikeHtmlPayload(buffer)) return null;
+  return buffer;
+}

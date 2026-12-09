@@ -162,7 +162,7 @@ test('the Costs page lists what the plans cover and prices only the keys', async
   await expect(breakdown).toHaveText(/Text\$1\.11Voice\$9\.60Pictures\$0\.48$/);
 });
 
-test('AI Models offers the ChatGPT plan and a Making pictures box that saves its choices', async ({ page }) => {
+test('AI Models offers the Claude plan and a Making pictures box that saves its choices', async ({ page }) => {
   let imagePolicy = 'askEveryTime';
   const permissionChanges: any[] = [];
   const sidebar = await openClassicDashboard(page, async prepared => {
@@ -174,10 +174,10 @@ test('AI Models offers the ChatGPT plan and a Making pictures box that saves its
           ok: true,
           providers: [
             { id: 'openai', label: 'OpenAI', keyProvider: 'openai', configured: true, local: false, vision: true, defaultModel: 'gpt-5.5', suggestions: [] },
-            { id: 'chatgpt-subscription', label: 'ChatGPT (your ChatGPT subscription)', keyProvider: null, configured: true, local: true, vision: true, defaultModel: 'default', suggestions: ['default'] },
+            { id: 'claude-subscription', label: 'Claude (your Claude subscription)', keyProvider: null, configured: true, local: true, vision: true, defaultModel: 'opus', suggestions: ['opus'] },
             { id: 'gemini', label: 'Google Gemini', keyProvider: 'gemini', configured: false, local: false, vision: true, defaultModel: 'gemini-3.8-flash', suggestions: [] },
           ],
-          components: [{ id: 'memory', label: 'Memory', description: 'Summarizes conversations into long-term memory.', default: 'OpenAI text model', needsVision: false, route: null }],
+          components: [{ id: 'memory', label: 'Memory', description: 'Summarizes conversations into long-term memory.', default: 'OpenAI text model', needsVision: false, route: { provider: 'chatgpt-subscription', model: 'default' }, routeUnavailableReason: 'Choose another provider to resume this feature.' }],
         } });
       }
       if (body.action === 'list_connectors') {
@@ -195,9 +195,11 @@ test('AI Models offers the ChatGPT plan and a Making pictures box that saves its
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'AI & keys', exact: true }).click();
   await expect(page.locator('#ai-models')).toBeVisible();
 
-  // The ChatGPT plan is a choice for each part, with no key needed.
-  await expect(page.getByLabel('Memory provider').locator('option', { hasText: 'ChatGPT (your ChatGPT subscription)' })).toHaveText('ChatGPT (your ChatGPT subscription)');
+  await expect(page.getByLabel('Memory provider').locator('option[value="claude-subscription"]')).toHaveText('Claude (your Claude subscription)');
 
+  await expect(page.getByLabel('Memory provider')).toHaveValue('chatgpt-subscription');
+  await expect(page.getByLabel('Memory provider').locator('option[value="chatgpt-subscription"]')).toBeDisabled();
+  await expect(page.getByText('Choose another provider to resume this feature.')).toBeVisible();
   const box = page.getByTestId('making-pictures');
   await expect(box).toBeVisible();
   const madeBy = box.getByLabel('Who makes pictures');

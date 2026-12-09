@@ -1,3 +1,4 @@
+import { requireClientKey, requiresLaunchClientKey } from './security/dashboardAuthority.mjs';
 import { sendMisdirectedRequest } from './security/hostPolicy.mjs';
 
 // A failed preflight must not start stores or providers merely to expose Cancel.
@@ -25,7 +26,7 @@ export async function awaitDeletionCancellation({ server, startupUnavailable, al
         return send(req, res, identity?.ok ? 200 : 503, { ...identity, ok: identity?.ok === true, recovery: true, status: 'deletion_recovery' });
       }
       if (req.method === 'GET' && req.url === '/health') return send(req, res, 200, {
-        ok: true, service: 'JASPER Local Agent', recovery: true,
+        ok: true, service: 'JASPER Local Agent', recovery: true, clientKeyRequired: requiresLaunchClientKey(),
         capabilities: ['local_data_inventory', 'cancel_local_data_deletion', 'security_status'],
         security: security.publicSummary(),
       });
@@ -45,6 +46,8 @@ export async function awaitDeletionCancellation({ server, startupUnavailable, al
         });
         const { action, args = {} } = JSON.parse(body);
         if (!['local_data_inventory', 'cancel_local_data_deletion', 'security_status'].includes(action)) return send(req, res, 503, { ok: false, status: 'deletion_recovery', message: 'Providers and actions remain stopped. Cancel the blocked deletion in local data settings.' });
+        const client = requireClientKey(req, action, args);
+        if (!client.allowed) return send(req, res, client.httpStatus, { ok: false, status: client.status, message: client.message });
         const decision = security.beforeAction(action, args);
         if (!decision.allowed) return send(req, res, decision.httpStatus || 403, { ok: false, status: decision.status, message: decision.message });
         if (action === 'security_status') return send(req, res, 200, { ok: true, security: security.status() });

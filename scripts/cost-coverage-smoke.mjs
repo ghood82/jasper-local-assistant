@@ -65,29 +65,15 @@ const paid = coverage => Object.fromEntries(coverage.rows.map(row => [row.id, ro
   assert.equal(spend.total.toFixed(4), '11.1925');
 }
 
-// --- Memory and Meeting notes moved to the ChatGPT plan -----------------------
+// Older saved ChatGPT model routes are paused, including when an OpenAI key is available.
 {
-  const coverage = describeCostCoverage(setup({
-    routes: {
-      memory: { provider: 'chatgpt-subscription', model: 'default' },
-      meetings: { provider: 'chatgpt-subscription', model: 'gpt-5.5' },
-      workBrain: { provider: 'claude-subscription', model: 'opus' },
-    },
-    keys: ['openai', 'elevenlabs'], tools: ['codex-cli', 'claude-code'], voiceProvider: 'openai-realtime-elevenlabs',
-  }));
-  const rows = byId(coverage);
-  assert.equal(rows.memory.paidBy, 'plan');
-  assert.equal(rows.memory.via, 'Your ChatGPT plan', '"default" is not shown as a model name');
-  assert.equal(rows.meetings.via, 'Your ChatGPT plan (gpt-5.5)');
-  assert.match(rows.memory.note, /use your OpenAI key instead/);
-  assert.equal(rows.workBrain.note, undefined, 'only the ChatGPT plan falls back to the key');
-  // Eyes and the Call helper still use the key, so text is still priced.
-  assert.equal(rows.vision.paidBy, 'key');
-  assert.equal(coverage.billed.text, true);
-  // Without an OpenAI key there is nothing to fall back to, so no note.
-  const noKey = byId(describeCostCoverage(setup({ routes: { memory: { provider: 'chatgpt-subscription' } }, tools: ['codex-cli'] })));
-  assert.equal(noKey.memory.paidBy, 'plan');
-  assert.equal(noKey.memory.note, undefined);
+  const routes = { memory: { provider: 'chatgpt-subscription', model: 'default' } };
+  for (const keys of [[], ['openai']]) {
+    const saved = byId(describeCostCoverage(setup({ routes, keys, tools: ['codex-cli'] })));
+    assert.equal(saved.memory.paidBy, 'off');
+    assert.match(saved.memory.via, /Choose another provider/);
+    assert.equal(saved.jobs.paidBy, 'plan');
+  }
 }
 
 // --- Settings › AI Models › Making pictures decides which key pictures use ------

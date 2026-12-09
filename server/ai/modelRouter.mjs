@@ -8,9 +8,6 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { spawn as nodeSpawn } from 'node:child_process';
-import nodeFs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 
 export const MODEL_PROVIDERS = {
   openai: {
@@ -29,16 +26,6 @@ export const MODEL_PROVIDERS = {
     id: 'claude-subscription', label: 'Claude (your Claude subscription)', kind: 'claude-cli',
     keyProvider: null, defaultModel: 'opus', vision: true, local: true, command: 'claude',
     suggestions: ['opus', 'sonnet', 'haiku'],
-  },
-  // Runs through the Codex CLI signed in with the user's ChatGPT account, so
-  // requests count against their ChatGPT plan. "default" lets Codex pick the
-  // model. If the plan can't answer (signed out, limit reached), the part of
-  // Jasper that asked falls back to its built-in OpenAI-key path.
-  'chatgpt-subscription': {
-    id: 'chatgpt-subscription', label: 'ChatGPT (your ChatGPT subscription)', kind: 'codex-cli',
-    keyProvider: null, defaultModel: 'default', vision: true, local: true, command: 'codex',
-    fallsBackToBuiltIn: true,
-    suggestions: ['default'],
   },
   gemini: {
     id: 'gemini', label: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -112,10 +99,16 @@ function takesCustomBaseUrl(definition) {
   return definition.id === 'custom' || !definition.keyProvider;
 }
 
+const retiredChatGptRoute = 'chatgpt-subscription';
+const retiredChatGptReason = 'The ChatGPT plan is available for code projects. Choose another provider in Settings > AI Models to resume this feature.';
+
 export function normalizeRoute(input) {
   if (!input || typeof input !== 'object') return null;
   const provider = String(input.provider || '').trim().toLowerCase();
   if (!provider || provider === 'default') return null;
+  // Codex can build apps through Jasper's separate code workflow. Its CLI
+  // has no tool-free mode for answering from transcripts or screenshots.
+  if (provider === retiredChatGptRoute) throw new Error(retiredChatGptReason);
   const definition = MODEL_PROVIDERS[provider];
   if (!definition) throw new Error(`Unknown AI provider "${input.provider}".`);
   const model = String(input.model || definition.defaultModel || '').trim();
@@ -138,6 +131,12 @@ export function normalizeRoutes(input = {}) {
   for (const id of MODEL_COMPONENT_IDS) {
     // One saved route Jasper no longer accepts must not hide the others; that
     // part falls back to its default until the user picks again.
+    // Preserve this retired selection until its owner chooses a replacement.
+    // Returning no route would send their inputs to the component default.
+    if (String(input?.[id]?.provider || '').trim().toLowerCase() === retiredChatGptRoute) {
+      routes[id] = { provider: retiredChatGptRoute, model: 'default' };
+      continue;
+    }
     let route = null;
     try { route = normalizeRoute(input?.[id]); } catch { route = null; }
     if (route) routes[id] = route;
@@ -186,19 +185,6 @@ export function claudeCliEnv(source = process.env) {
   return env;
 }
 
-// Only what the Codex CLI needs to find its own ChatGPT sign-in. OpenAI keys
-// are left out so the plan is used, never the pay-per-use key.
-export function codexCliEnv(source = process.env) {
-  const env = {};
-  for (const name of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS']) {
-    if (source[name]) env[name] = source[name];
-  }
-  return env;
-}
-
-// Codex is an agent; for Jasper it should only answer from the text it gets.
-const CODEX_ANSWER_ONLY = 'Answer using only the text and any images given here. Do not run commands, read or write files, or browse. Reply with the answer only.';
-
 export function createModelRouter({
   readRoutes,
   writeRoutes,
@@ -209,10 +195,6 @@ export function createModelRouter({
   getAnthropicWorkspaceId = () => process.env.ANTHROPIC_WORKSPACE_ID || '',
   spawnImpl = nodeSpawn,
   claudeCommand = process.env.JASPER_CLAUDE_CLI || 'claude',
-  codexCommand = process.env.JASPER_CODEX_CLI || 'codex',
-  fsImpl = nodeFs,
-  tmpDir = () => os.tmpdir(),
-  onRouteFallback = () => {},
 } = {}) {
   async function routes() {
     try { return normalizeRoutes(await readRoutes()); } catch { return {}; }
@@ -342,6 +324,8 @@ export function createModelRouter({
         ...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data } })),
         { type: 'text', text: prompt },
       ];
+      // A CLI that exits before consuming the request can close the pipe first.
+      child.stdin.on('error', () => {});
       child.stdin.end(`${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`);
     });
     // One JSON event per line; the answer is in the final "result" event.
@@ -363,73 +347,6 @@ export function createModelRouter({
     return requireProviderText(String(payload?.result || '').trim(), definition.label, payload?.stop_reason || payload?.subtype);
   }
 
-  async function callCodexCli(definition, route, { system, prompt, images }) {
-    // Each call gets an empty folder of its own: Codex works there read-only,
-    // and writes its final answer to a file Jasper reads back.
-    const dir = await fsImpl.mkdtemp(path.join(tmpDir(), 'jasper-codex-'));
-    try {
-      const answerPath = path.join(dir, 'answer.txt');
-      const imagePaths = [];
-      for (const [index, image] of images.entries()) {
-        const file = path.join(dir, `image-${index + 1}.${image.mimeType.split('/')[1].replace('jpeg', 'jpg')}`);
-        await fsImpl.writeFile(file, Buffer.from(image.data, 'base64'));
-        imagePaths.push(file);
-      }
-      const args = [
-        'exec',
-        '--ephemeral',
-        '--skip-git-repo-check',
-        '--ignore-user-config',
-        '--sandbox', 'read-only',
-        '-C', dir,
-        '--output-last-message', answerPath,
-        ...(route.model && route.model !== 'default' ? ['-m', route.model] : []),
-        '-',
-        // Last, because --image takes every file that follows it.
-        ...(imagePaths.length ? ['--image', ...imagePaths] : []),
-      ];
-      const input = [CODEX_ANSWER_ONLY, system, prompt].filter(Boolean).join('\n\n');
-      const { code, out, err } = await new Promise((resolve, reject) => {
-        let child;
-        try {
-          child = spawnImpl(codexCommand, args, { cwd: dir, env: codexCliEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-        } catch (error) {
-          reject(error);
-          return;
-        }
-        let stdout = '';
-        let stderr = '';
-        const timer = setTimeout(() => {
-          child.kill('SIGTERM');
-          reject(new Error(`${definition.label} did not answer within ${Math.round(timeoutMs / 1000)} seconds.`));
-        }, timeoutMs);
-        child.stdout.on('data', chunk => { if (stdout.length < 256 * 1024) stdout += chunk; });
-        child.stderr.on('data', chunk => { if (stderr.length < 64 * 1024) stderr += chunk; });
-        child.on('error', error => {
-          clearTimeout(timer);
-          reject(error?.code === 'ENOENT'
-            ? new Error('Codex is not installed on this Mac. Install it, run `codex login`, then try again.')
-            : error);
-        });
-        child.on('close', exitCode => { clearTimeout(timer); resolve({ code: exitCode, out: stdout, err: stderr }); });
-        child.stdin.end(input);
-      });
-      const answer = String(await fsImpl.readFile(answerPath, 'utf8').catch(() => '')).trim();
-      if (answer && code === 0) return answer;
-      // Codex echoes the request into its log, so only its error lines are
-      // read: words in the user's own text must not look like a sign-in error.
-      const errorLines = `${err}\n${out}`.split('\n').map(line => line.trim()).filter(line => /\berror\b|^\[?err/i.test(line));
-      const detail = errorLines.join('\n');
-      if (/not logged in|log ?in|sign ?in|unauthori[sz]ed|\b401\b/i.test(detail)) throw new Error('Codex is not signed in to ChatGPT. Run `codex login` in Terminal, then try again.');
-      if (/usage limit|rate limit|quota|\b429\b/i.test(detail)) throw new Error('Your ChatGPT plan\'s usage limit was reached. Try again after it resets.');
-      if (answer) return answer;
-      const lastLine = errorLines.pop() || '';
-      throw new Error(code === 0 ? `${definition.label} returned nothing.` : `${definition.label}: ${lastLine.slice(0, 200) || `Codex exited with code ${code}.`}`);
-    } finally {
-      await fsImpl.rm(dir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
-
   async function callGemini(definition, route, { system, prompt, images, maxTokens }) {
     const key = await keyFor(definition);
     const baseUrl = route.baseUrl || definition.baseUrl;
@@ -445,6 +362,8 @@ export function createModelRouter({
 
   async function completeWithRoute(route, { system = '', prompt, images = [], maxTokens = MAX_OUTPUT_TOKENS } = {}) {
     const definition = MODEL_PROVIDERS[route.provider];
+    if (route.provider === retiredChatGptRoute) throw new Error(retiredChatGptReason);
+    if (!definition) throw new Error('Choose an available AI provider in Settings > AI Models.');
     const text = String(prompt || '').trim();
     if (!text) throw new Error('Nothing to send to the AI model.');
     const cleanImages = (Array.isArray(images) ? images : [])
@@ -454,7 +373,6 @@ export function createModelRouter({
     try {
       if (definition.kind === 'anthropic') return await callAnthropic(definition, route, options);
       if (definition.kind === 'claude-cli') return await callClaudeCli(definition, route, options);
-      if (definition.kind === 'codex-cli') return await callCodexCli(definition, route, options);
       if (definition.kind === 'gemini') return await callGemini(definition, route, options);
       return await callOpenAIChat(definition, route, options);
     } catch (error) {
@@ -467,16 +385,8 @@ export function createModelRouter({
   async function completeIfRouted(component, request) {
     const route = await routeFor(component);
     if (!route) return null;
-    try {
-      const text = await completeWithRoute(route, request);
-      return { text, route };
-    } catch (error) {
-      // A plan that can't answer hands the job back to the built-in path
-      // (the OpenAI key) instead of failing the user's request.
-      if (!MODEL_PROVIDERS[route.provider]?.fallsBackToBuiltIn) throw error;
-      onRouteFallback({ component, provider: route.provider, reason: error instanceof Error ? error.message : String(error) });
-      return null;
-    }
+    const text = await completeWithRoute(route, request);
+    return { text, route };
   }
 
   async function status() {
@@ -494,7 +404,12 @@ export function createModelRouter({
       ok: true,
       message: 'AI model choices loaded.',
       providers,
-      components: MODEL_COMPONENT_IDS.map(id => ({ id, ...MODEL_COMPONENTS[id], route: saved[id] || null })),
+      components: MODEL_COMPONENT_IDS.map(id => ({
+        id,
+        ...MODEL_COMPONENTS[id],
+        route: saved[id] || null,
+        ...(saved[id]?.provider === retiredChatGptRoute ? { routeUnavailableReason: retiredChatGptReason } : {}),
+      })),
     };
   }
 
@@ -512,10 +427,11 @@ export function createModelRouter({
   }
 
   async function test(input = {}) {
-    const route = normalizeRoute(input.route || input) || await routeFor(String(input.component || ''));
-    if (!route) return { ok: false, message: 'Pick a provider first.' };
+    let route;
     const started = Date.now();
     try {
+      route = normalizeRoute(input.route || input) || await routeFor(String(input.component || ''));
+      if (!route) return { ok: false, message: 'Pick a provider first.' };
       const text = await completeWithRoute(route, { prompt: 'Reply with exactly: Jasper is online.', maxTokens: 64 });
       return { ok: true, message: `${MODEL_PROVIDERS[route.provider].label} answered in ${Date.now() - started} ms.`, reply: text.slice(0, 200), route };
     } catch (error) {

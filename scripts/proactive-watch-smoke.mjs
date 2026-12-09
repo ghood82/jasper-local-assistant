@@ -108,6 +108,19 @@ const email = (threadId, extra = {}) => ({
   assert.equal(answered.alerts[0].kind, 'awaited_reply', 'a reply on a thread you were waiting on is flagged');
 }
 
+{
+  const waiting = email('shared', { accountId: 'work', category: 'waiting_on_someone' });
+  const personal = email('shared', { accountId: 'home' });
+  const { seen } = emailAlerts([waiting, personal], {}, { nowMs: NOW });
+  const receivedAt = iso(NOW - MINUTE);
+  const { alerts } = emailAlerts([
+    { ...personal, receivedAt },
+    { ...waiting, category: 'needs_reply', receivedAt },
+  ], seen, { nowMs: NOW });
+  assert.deepEqual(alerts.map(alert => [alert.kind, alert.metadata.accountId]), [['needs_reply', 'home'], ['awaited_reply', 'work']]);
+  assert.equal(emailAlerts([personal], { shared: { receivedAt: personal.receivedAt } }, { nowMs: NOW }).alerts.length, 0);
+}
+
 // --- Text messages --------------------------------------------------------
 {
   const text = (id, from, body, extra = {}) => ({ id, from, toOrChat: '', direction: 'received', text: body, createdUtc: iso(NOW - MINUTE), ...extra });
@@ -334,6 +347,17 @@ try {
   // The saved state keeps ids and times, not message text or subjects.
   const saved = await fs.readFile(statePath, 'utf8');
   assert.doesNotMatch(saved, /Free at 2pm|Contract|Planning/, 'no message text, subjects or titles are stored');
+
+  // A reset includes any pending check, and future saves cannot restore its history.
+  const pendingCheck = afterRestart.checkNow({ force: true, sources: ['teams'] });
+  const archivedState = path.join(dir, 'archived.json');
+  await afterRestart.archiveForReset(file => fs.rename(file, archivedState));
+  await pendingCheck;
+  assert.ok(JSON.parse(await fs.readFile(archivedState, 'utf8')).lastRun.teams);
+  await assert.rejects(fs.access(statePath), { code: 'ENOENT' });
+  assert.ok((await afterRestart.status()).sources.every(source => source.lastCheck === null));
+  await afterRestart.setEnabled({ enabled: false });
+  assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).lastRun, {});
 } finally {
   await fs.rm(dir, { recursive: true, force: true });
 }

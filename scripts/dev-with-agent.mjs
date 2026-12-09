@@ -78,6 +78,10 @@ async function planStartup() {
   }
   const health = await runningAgentHealth(agentUrls.health);
   if (!health) return { startAgent: true };
+  if (health.service === 'JASPER Local Agent' && health.clientKeyRequired === true) {
+    console.error(`The Jasper helper at ${agentUrls.base} belongs to another launch. Open its Jasper window, or quit that launch before running npm run dev.`);
+    return { exitCode: 2 };
+  }
   if (await acceptRunningAgent(agentUrls.base, health)) return { startAgent: false };
   console.log('Not starting the UI. The running agent was left untouched.');
   return { exitCode: 2 };

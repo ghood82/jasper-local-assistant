@@ -8,6 +8,7 @@ import {
   isMorningBriefingNewsReadRequest,
   isMorningBriefingReadRequest,
   localDateKey,
+  readOptionalMorningAudioBuffer,
   recoverGeneratedMorningBriefing,
   shouldSkipMorningWakeRoutine,
 } from '../utils/morningBriefing.js';
@@ -71,5 +72,35 @@ const composedBriefing = composeMorningBriefingText('', storySet, Array(30).fill
 assert.match(composedBriefing, /Meta Culls 1,400 Seattle Jobs Amidst Company-Wide AI Restructuring/);
 assert.doesNotMatch(composedBriefing, /Company-Wide;/);
 assert.doesNotMatch(composedBriefing, /lock the doors/);
+
+assert.equal(await readOptionalMorningAudioBuffer(new Response('Not found', { status: 404 })), null);
+assert.equal(
+  await readOptionalMorningAudioBuffer(new Response('<!DOCTYPE html><html><body>SPA</body></html>', {
+    status: 200,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  })),
+  null,
+  'Vite SPA HTML fallback for missing optional intro audio should return null instead of failing decode',
+);
+assert.equal(
+  await readOptionalMorningAudioBuffer(new Response(new TextEncoder().encode('<!DOCTYPE html><html></html>'), { status: 200 })),
+  null,
+  'HTML bytes without a content-type header should still be rejected by payload inspection',
+);
+const mp3Stub = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x00]);
+const audioBuf = await readOptionalMorningAudioBuffer(new Response(mp3Stub, {
+  status: 200,
+  headers: { 'content-type': 'audio/mpeg' },
+}));
+assert.equal(audioBuf?.byteLength, mp3Stub.byteLength);
+const genericMimeBuf = await readOptionalMorningAudioBuffer(new Response(mp3Stub, {
+  status: 200,
+  headers: { 'content-type': 'binary/octet-stream' },
+}));
+assert.equal(genericMimeBuf?.byteLength, mp3Stub.byteLength);
+await assert.rejects(
+  () => readOptionalMorningAudioBuffer(new Response('Server error', { status: 500 })),
+  /Morning intro audio request failed \(500\)/,
+);
 
 console.log('Morning briefing smoke checks passed.');

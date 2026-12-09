@@ -140,11 +140,16 @@ async function fetchSaved(headers: Record<string, string>): Promise<Saved> {
 }
 
 // Fills in what the browser is missing, then saves what Jasper's copy is missing.
-function reconcile(storage: Storage, saved: Saved) {
+function reconcile(storage: Storage, saved: Saved): Set<string> {
+  const restored = new Set<string>();
   quiet = true;
   try {
     for (const [key, value] of Object.entries(saved)) {
-      try { if (storage.getItem(key) === null) storage.setItem(key, value); } catch { /* storage is full or refused this one */ }
+      try {
+        if (storage.getItem(key) !== null) continue;
+        storage.setItem(key, value);
+        restored.add(key);
+      } catch { /* storage is full or refused this one */ }
     }
   } finally {
     quiet = false;
@@ -155,6 +160,18 @@ function reconcile(storage: Storage, saved: Saved) {
     const value = storage.getItem(key);
     if (value !== null && saved[key] !== value) queue(key, value);
   }
+  return restored;
+}
+
+// The app can already be mounted when the helper first becomes reachable.
+let lateRestoredKeys = new Set<string>();
+const restoreListeners = new Set<() => void>();
+
+export function watchRestoredUiSetting(key: string, reread: () => void): () => void {
+  const refresh = () => { if (lateRestoredKeys.has(key)) reread(); };
+  restoreListeners.add(refresh);
+  refresh(); // Also cover a restore between rendering and subscribing.
+  return () => { restoreListeners.delete(refresh); };
 }
 
 const pause = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
@@ -192,7 +209,11 @@ export async function restoreUiSettings(): Promise<void> {
   void (async () => {
     for (let attempt = 0; attempt < LATE_RESTORE_TRIES; attempt += 1) {
       await pause(RETRY_DELAY_MS);
-      try { reconcile(storage, await fetchSaved(headers)); return; }
+      try {
+        lateRestoredKeys = reconcile(storage, await fetchSaved(headers));
+        for (const refresh of restoreListeners) refresh();
+        return;
+      }
       catch (error) { if (error instanceof Refused) return; }
     }
   })();

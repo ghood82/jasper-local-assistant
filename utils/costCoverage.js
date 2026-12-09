@@ -55,7 +55,6 @@ export const PROVIDER_PAID_BY = {
   openai: 'key',
   anthropic: 'key',
   'claude-subscription': 'plan',
-  'chatgpt-subscription': 'plan',
   gemini: 'key',
   openrouter: 'key',
   groq: 'key',
@@ -67,7 +66,6 @@ export const PROVIDER_PAID_BY = {
 /** What a plan-paid provider is called on the Costs page. */
 const PLAN_NAMES = {
   'claude-subscription': 'Your Claude plan',
-  'chatgpt-subscription': 'Your ChatGPT plan',
 };
 
 const list = value => (Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []);
@@ -130,6 +128,10 @@ export function describeCostCoverage(setup = {}) {
     if (!id) continue;
     const base = { id, label: text(component.label) || id, kind: /** @type {CostKind} */ ('text') };
     const route = component.route && typeof component.route === 'object' ? component.route : null;
+    if (route?.provider === 'chatgpt-subscription') {
+      rows.push({ ...base, paidBy: 'off', via: 'Choose another provider in AI Models' });
+      continue;
+    }
     if (route?.provider) {
       const provider = modelProviders.find(item => item.id === route.provider);
       const name = text(provider?.label) || text(route.provider, 40);
@@ -137,10 +139,7 @@ export function describeCostCoverage(setup = {}) {
       const paidBy = route.provider === 'custom' && onThisMac(route.baseUrl) ? 'free' : PROVIDER_PAID_BY[route.provider] || 'key';
       if (paidBy === 'plan') {
         const shownModel = model && model !== 'default' ? ` (${model})` : '';
-        // A ChatGPT plan that can't answer hands the job back to the OpenAI key.
-        const note = route.provider === 'chatgpt-subscription' && hasKey('openai')
-          ? { note: 'If your ChatGPT plan can’t answer (signed out or at its limit), those parts use your OpenAI key instead.' } : {};
-        rows.push({ ...base, paidBy, via: `${PLAN_NAMES[route.provider] || `${name} plan`}${shownModel}`, ...note });
+        rows.push({ ...base, paidBy, via: `${PLAN_NAMES[route.provider] || `${name} plan`}${shownModel}` });
       }
       else if (paidBy === 'free') rows.push({ ...base, paidBy, via: `${name}${model ? `, ${model}` : ''}` });
       else rows.push({ ...base, paidBy: 'key', via: `${KEY_NAMES[provider?.keyProvider] || `${name} key`}${model ? ` (${model})` : ''}` });

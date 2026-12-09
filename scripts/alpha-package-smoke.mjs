@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
 import { assertReleaseDependencyInventory } from './release-dependency-inventory.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,11 +40,11 @@ const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-alpha-package-s
 const extractDir = path.join(tempRoot, 'extract');
 const userDataDir = path.join(tempRoot, 'user-data');
 const logsDir = path.join(tempRoot, 'logs');
+const homeDir = path.join(tempRoot, 'home');
 let portBlocker = null;
-let appProcess = null;
+let appContext = null;
 let activeAgentPort = 0;
 let activeUiUrl = '';
-let spawnedAgentPid = 0;
 
 try {
   await assertFile(zipPath, 'alpha zip');
@@ -51,6 +52,7 @@ try {
   await fs.mkdir(extractDir, { recursive: true });
   await fs.mkdir(userDataDir, { recursive: true });
   await fs.mkdir(logsDir, { recursive: true });
+  await fs.mkdir(homeDir, { mode: 0o700 });
 
   const portBlockState = blockDefaultAgentPort
     ? await occupyPort(defaultAgentPort)
@@ -66,17 +68,15 @@ try {
   const dependencyNoticesPath = await findReleaseFile(extractDir, `${appName} Dependency Notices.txt`);
   await assertReleasePayload(extractDir, notesPath, setupGuidePath, cleanInstallChecklistPath, dependencyInventoryPath, dependencyNoticesPath);
 
-  appProcess = launchApp(appPath);
+  appContext = await launchApp(appPath);
 
   const appLogPath = path.join(logsDir, 'app.log');
   await waitFor(async () => {
     const logText = await readFileSafe(appLogPath);
     const uiDetails = latestLogDetails(logText, 'Jasper Alpha static UI server listening.');
     const agentDetails = latestLogDetails(logText, 'Starting packaged Jasper local agent.');
-    const agentSpawnDetails = latestLogDetails(logText, 'Packaged Jasper local agent process spawned.');
     activeUiUrl = String(uiDetails?.uiUrl || activeUiUrl || '');
     activeAgentPort = Number(agentDetails?.port || activeAgentPort || 0);
-    spawnedAgentPid = Number(agentSpawnDetails?.pid || spawnedAgentPid || 0);
     return Boolean(activeUiUrl && activeAgentPort);
   }, timeoutMs, 'packaged app did not log its UI and local-agent ports');
 
@@ -97,7 +97,18 @@ try {
   assert(String(runtimeConfig.uiUrl).startsWith('http://127.0.0.1:'), 'runtime config UI URL was not loopback');
   await assertElectronProfileIsolation();
 
-  const providerStatus = await postAction(localAgentUrl, 'provider_credentials_status');
+  const unkeyed = await fetch(`${localAgentUrl}/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'provider_credentials_status', args: {} }),
+  });
+  assert(unkeyed.status === 403 && (await unkeyed.json()).status === 'client_key_required',
+    'packaged helper accepted an unkeyed request or rejected it for an unexpected reason');
+
+  const dashboard = await waitForValue(() => appContext.pages().find(page => page.url() === activeUiUrl),
+    timeoutMs, 'packaged dashboard did not open at the expected UI URL');
+  const postAction = action => dashboard.evaluate(runDashboardAction, { localAgentUrl, action });
+  const providerStatus = await postAction('provider_credentials_status');
   const configuredProviders = (providerStatus.providers || []).filter(provider => provider.configured);
   const accessRegistry = providerStatus.accessRegistry || {};
   const accessProviders = Array.isArray(accessRegistry.providers) ? accessRegistry.providers : [];
@@ -108,17 +119,17 @@ try {
   assert(accessProviders.some(provider => provider.id === 'codex-cli' && provider.routes?.some(route => route.type === 'local-session')), 'provider access registry did not expose Codex local-session route');
   assert(/does not scrape/i.test(String(accessRegistry.policyNote || '')), 'provider access registry did not include no-scraping policy note');
 
-  const emailStatus = await postAction(localAgentUrl, 'email_status');
+  const emailStatus = await postAction('email_status');
   const connectedGmail = (emailStatus.accounts || []).filter(account => account.connected);
   assert(emailStatus.ok === true, 'email status action failed');
   assert(emailStatus.ready !== true, 'clean package unexpectedly started with Gmail ready');
   assert(connectedGmail.length === 0, 'clean package unexpectedly included a connected Gmail account');
   assert(String(emailStatus.setup?.tokenFile || '').startsWith(path.join(userDataDir, 'storage')), 'Gmail token path is not isolated under packaged user data');
 
-  const morningStatus = await postAction(localAgentUrl, 'get_morning_briefing');
+  const morningStatus = await postAction('get_morning_briefing');
   assert(morningStatus.ok === true || morningStatus.status === 'needs-ai-provider', 'morning briefing status did not return a setup-safe state');
 
-  const orchestrationStatus = await postAction(localAgentUrl, 'orchestration_status');
+  const orchestrationStatus = await postAction('orchestration_status');
   assert(orchestrationStatus.ok === true, 'orchestration status action failed');
   assert(orchestrationStatus.adapters?.langGraph?.installed, 'packaged app should include LangGraph workflow adapter dependencies');
   assert(orchestrationStatus.adapters?.openaiAgents?.installed, 'packaged app should include OpenAI Agents adapter dependencies');
@@ -137,6 +148,7 @@ try {
     uiUrl: activeUiUrl,
     localAgentUrl,
     defaultAgentPort,
+    unkeyedRequestStatus: unkeyed.status,
     defaultAgentPortOccupied: portBlockState.occupied,
     ownsPortBlocker: portBlockState.ownsBlocker,
     capabilityCount: health.capabilities.length,
@@ -150,8 +162,11 @@ try {
     elapsedMs: Date.now() - startedAt,
   }, null, 2));
 } finally {
-  await cleanupAppProcess();
-  if (portBlocker) await closeServer(portBlocker);
+  try {
+    await cleanupAppProcess();
+  } finally {
+    if (portBlocker) await closeServer(portBlocker);
+  }
   if (!keepTemp) {
     await fs.rm(tempRoot, { recursive: true, force: true });
   } else {
@@ -161,57 +176,32 @@ try {
 
 function launchApp(appPath) {
   const executablePath = path.join(appPath, 'Contents', 'MacOS', appName);
-  const env = {
-    ...process.env,
-    API_KEY: '',
-    ELEVENLABS_API_KEY: '',
-    ELEVENLABS_SPAM_CALLER_VOICE_ID: '',
-    ELEVENLABS_VOICE_ID: '',
-    GEMINI_API_KEY: '',
-    GOOGLE_CLIENT_ID: '',
-    GOOGLE_CLIENT_SECRET: '',
-    JASPER_ALPHA_LOGS_DIR: logsDir,
-    JASPER_ALPHA_USER_DATA_DIR: userDataDir,
-    JASPER_GMAIL_ACCOUNTS_JSON: '',
-    JASPER_GMAIL_ACCOUNTS_PATH: '',
-    JASPER_GMAIL_CLIENT_ID: '',
-    JASPER_GMAIL_CLIENT_SECRET: '',
-    JASPER_GMAIL_OAUTH_CLIENT_JSON: '',
-    JASPER_GMAIL_REDIRECT_URI: '',
-    // A clean package must not pick up the host Mac's own Mail app.
-    JASPER_MAC_MAIL: '0',
-    JASPER_PROVIDER_CREDENTIAL_STORE: 'file',
-    MAPBOX_TOKEN: '',
-    OPENAI_API_KEY: '',
-    WAVE_API_TOKEN: '',
-    WAVE_MCP_ACCESS_TOKEN: '',
-  };
-  return spawn(executablePath, [], {
-    cwd: path.dirname(executablePath),
-    env,
-    stdio: ['ignore', 'ignore', 'ignore'],
+  // The UI uses its normal preload bridge. Playwright only controls the renderer
+  // over an inherited pipe, with no debugger port or main-process inspector.
+  return chromium.launchPersistentContext(userDataDir, {
+    executablePath,
+    ignoreDefaultArgs: true,
+    args: ['--remote-debugging-pipe'],
+    headless: false,
+    viewport: null,
+    timeout: timeoutMs,
+    env: {
+      HOME: homeDir,
+      TMPDIR: tempRoot,
+      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      JASPER_ALPHA_LOGS_DIR: logsDir,
+      JASPER_ALPHA_USER_DATA_DIR: userDataDir,
+      JASPER_MAC_MAIL: '0',
+      JASPER_PROVIDER_CREDENTIAL_STORE: 'file',
+    },
   });
 }
 
 async function cleanupAppProcess() {
-  if (childStillRunning(appProcess)) {
-    appProcess.kill('SIGTERM');
-    await waitForProcessExit(appProcess, 5000).catch(() => undefined);
-  }
-  if (childStillRunning(appProcess)) {
-    appProcess.kill('SIGKILL');
-    await waitForProcessExit(appProcess, 5000).catch(() => undefined);
-  }
-  if (spawnedAgentPid) {
-    try {
-      process.kill(spawnedAgentPid, 'SIGTERM');
-    } catch {
-      // The app may already have stopped its local-agent child.
-    }
-  }
+  await appContext?.close();
   if (activeAgentPort) {
-    await waitFor(async () => !(await canFetchJson(`http://127.0.0.1:${activeAgentPort}/health`)), 5000, 'packaged local agent was still reachable after cleanup')
-      .catch(error => console.warn(error.message));
+    await waitFor(async () => !(await canFetchJson(`http://127.0.0.1:${activeAgentPort}/health`)),
+      5000, `packaged local agent remained reachable after shutdown; smoke data kept at ${tempRoot}`);
   }
 }
 
@@ -232,10 +222,6 @@ async function assertElectronProfileIsolation() {
     if (realProfilePath !== realUserDataDir) badProfileArgs.push(rawProfilePath);
   }
   assert(!badProfileArgs.length, `packaged Electron helper used a non-isolated user-data-dir: ${badProfileArgs.join(', ')}`);
-}
-
-function childStillRunning(child) {
-  return Boolean(child && child.exitCode === null && child.signalCode === null);
 }
 
 async function assertReleasePayload(root, notesPath, setupGuidePath, cleanInstallChecklistPath, dependencyInventoryPath, dependencyNoticesPath) {
@@ -416,15 +402,18 @@ async function waitForJson(url, timeout, message) {
   return waitForValue(() => fetchJson(url).catch(() => null), timeout, message);
 }
 
-async function postAction(localAgentUrl, action, args = {}) {
+// Evaluated in the packaged dashboard. The per-launch key stays in that window.
+async function runDashboardAction({ localAgentUrl, action }) {
+  const clientKey = await window.jasperDesktop.clientKey();
   const response = await fetch(`${localAgentUrl}/action`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, args, requestId: `alpha_package_smoke_${action}` }),
+    redirect: 'error',
+    headers: { 'content-type': 'application/json', 'X-Jasper-Client': clientKey },
+    body: JSON.stringify({ action, args: {}, requestId: `alpha_package_smoke_${action}` }),
   });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok && !payload?.status) {
-    throw new Error(`${action} failed with HTTP ${response.status}: ${payload?.message || response.statusText}`);
+  const payload = await response.json();
+  if (!response.ok && payload.status !== 'needs-ai-provider') {
+    throw new Error(`${action} failed with HTTP ${response.status}: ${payload.status || response.statusText}`);
   }
   return payload;
 }
@@ -463,24 +452,6 @@ async function waitForValue(fn, timeout, message) {
 
 async function waitFor(fn, timeout, message) {
   await waitForValue(async () => (await fn()) ? true : null, timeout, message);
-}
-
-function waitForProcessExit(child, timeout) {
-  return new Promise((resolve, reject) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve();
-      return;
-    }
-    const timer = setTimeout(() => {
-      child.off('exit', onExit);
-      reject(new Error('process did not exit before timeout'));
-    }, timeout);
-    const onExit = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    child.once('exit', onExit);
-  });
 }
 
 async function run(command, commandArgs, options = {}) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { screenCaptureErrorMessage } from '../server/screenCaptureError.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   MAC_COMMAND_IDS,
@@ -183,3 +184,12 @@ for (const phrase of ['what is the weather tomorrow', 'tell me a joke', 'restart
   assert.equal(matchQuickMacCommand(phrase), null, `"${phrase}" should go to Jasper, not run instantly`);
 }
 console.log('Mac quick commands and voice tool are in sync.');
+
+// Screen capture without permission: app users get the setting, not command output.
+{
+  const refused = { message: 'Command failed: screencapture -x /var/folders/x/monitor-1.jpg\ncould not create image from display' };
+  const app = screenCaptureErrorMessage([refused, refused], { JASPER_ALPHA_APP: '1', JASPER_PACKAGED_APP: '1' });
+  assert.match(app, /turn on Jasper Alpha, then quit and reopen/);
+  assert.ok(!app.includes('npm') && !app.includes('/var/folders'));
+  assert.match(screenCaptureErrorMessage([refused], { JASPER_ALPHA_APP: '1', JASPER_PACKAGED_APP: '0' }), /npm run agent\..*monitor-1\.jpg/);
+}

@@ -90,7 +90,7 @@ import { createProactiveWatch, parseDockBadge } from './proactive/proactiveWatch
 import { createHomeIntercomGateway } from './homeIntercomGateway.mjs';
 import { createReminderDelivery } from './reminderDelivery.mjs';
 import { OFFBOARDING_RECOVERY_ACTIONS, classifyActionRisk, createLocalAgentSecurity } from './security/actionSecurity.mjs';
-import { dashboardCapabilityForManagedUi, isDashboardRequest, readDashboardCapabilityFromLauncher, requireClientKey, requireDashboardAuthority } from './security/dashboardAuthority.mjs';
+import { dashboardCapabilityForManagedUi, isDashboardRequest, readDashboardCapabilityFromLauncher, requireClientKey, requireDashboardAuthority, requiresLaunchClientKey } from './security/dashboardAuthority.mjs';
 import { createKillSwitchStore } from './security/killSwitchStore.mjs';
 import { hostApprovalUnavailable, requiresHostApproval, withHostApproval, hasHostApproval } from './security/hostApproval.mjs';
 import { DocxPackageMissingError, markdownToDocxBuffer } from './files/markdownDocx.mjs';
@@ -134,6 +134,7 @@ import { runClaudeWebSearch } from './claudeWebSearch.mjs';
 import { normalizeVisionImages } from '../utils/visionFallback.js';
 import releaseIdentity from '../desktop/releaseIdentity.cjs';
 import readinessDiagnostics from '../desktop/readinessDiagnostics.cjs';
+import { screenCaptureErrorMessage } from './screenCaptureError.mjs';
 
 const execFilePromise = guardExecution(promisify(execFile));
 const spawn = guardExecution(spawnProcess);
@@ -145,6 +146,7 @@ const execFileAsync = async (...args) => {
 };
 const localAccountAuthMonitor = createLocalAccountAuthMonitor({ runCommand: execFileAsync });
 await loadLocalEnv();
+readDashboardCapabilityFromLauncher();
 
 async function commandExists(command) {
   const name = String(command || '').trim();
@@ -504,8 +506,6 @@ const allowedOrigins = new Set([
     .map(origin => origin.trim())
     .filter(Boolean),
 ]);
-const dashboardKeyStartup = readDashboardCapabilityFromLauncher();
-if (dashboardKeyStartup.problem) console.warn(`Jasper dashboard: ${dashboardKeyStartup.problem}. Restart Jasper to reconnect dashboard controls.`);
 // One kill switch for the security gate, the feature store and recovery mode.
 // JASPER_KILL_SWITCH at start forces it on; otherwise the saved record applies.
 const killSwitchStore = createKillSwitchStore({ filePath: path.join(AUTONOMY_DIR, 'competitive-expansion', 'kill-switch.json'), env: process.env });
@@ -2830,7 +2830,7 @@ function localDataResetTargetDefinitions() {
     {
       id: 'runtime_state',
       label: 'Runtime logs, jobs, policies, and diagnostics',
-      description: 'Local-agent logs, workflow jobs, action policies, audit events, support bundles, screenshots, and temporary runtime state.',
+      description: 'Local-agent logs, workflow jobs, action policies, audit events, support bundles, screenshots, proactive watch settings and history, and temporary runtime state.',
       defaultSelected: true,
       paths: [
         AUTONOMY_JOBS_DIR,
@@ -2839,6 +2839,7 @@ function localDataResetTargetDefinitions() {
         AUTONOMY_JOBS_INDEX,
         WORKFLOW_JOBS_INDEX,
         NOTIFICATIONS_INDEX,
+        PROACTIVE_WATCH_STATE,
         TERMINAL_COMMANDS_LOG,
         path.join(AUTONOMY_DIR, 'competitive-expansion'),
         path.join(AUTONOMY_DIR, 'screenshots'),
@@ -3108,7 +3109,10 @@ async function resetLocalData(args = {}) {
       }
     }
     for (const filePath of target.paths || []) {
-      archived.push({ targetId: target.id, ...(await movePathToArchive(filePath, archivePath)) });
+      const moved = filePath === PROACTIVE_WATCH_STATE
+        ? await proactiveWatch.archiveForReset(file => movePathToArchive(file, archivePath))
+        : await movePathToArchive(filePath, archivePath);
+      archived.push({ targetId: target.id, ...moved });
     }
   }
 
@@ -11266,19 +11270,6 @@ async function openAIGenerateImage(args = {}) {
   };
 }
 
-function formatScreenCaptureError(error, previousError = '') {
-  const raw = [
-    previousError,
-    error?.stderr,
-    error?.stdout,
-    error?.message,
-  ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  const hint = /not authorized|permission|denied|screen recording|cannot capture|failed/i.test(raw)
-    ? ' Grant Screen Recording permission to the app running the JASPER Local Agent, then restart npm run agent.'
-    : '';
-  return `Screen capture failed.${hint}${raw ? ` ${raw}` : ''}`;
-}
-
 async function imageDimensions(filePath) {
   const { stdout } = await execFileAsync('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', filePath], {
     timeout: 5000,
@@ -11295,7 +11286,7 @@ async function captureScreens(args = {}) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-screens-'));
   const capturedAt = new Date().toISOString();
   const capturePaths = Array.from({ length: maxDisplays }, (_, index) => path.join(tempDir, `monitor-${index + 1}.jpg`));
-  let firstError = '';
+  let firstError = null;
 
   try {
     try {
@@ -11304,12 +11295,12 @@ async function captureScreens(args = {}) {
         maxBuffer: 500_000,
       });
     } catch (error) {
-      firstError = formatScreenCaptureError(error);
+      firstError = error;
       await execFileAsync('screencapture', ['-x', '-m', '-t', 'jpg', capturePaths[0]], {
         timeout: 15000,
         maxBuffer: 500_000,
       }).catch(fallbackError => {
-        throw new Error(formatScreenCaptureError(fallbackError, firstError));
+        throw new Error(screenCaptureErrorMessage([firstError, fallbackError]));
       });
     }
 
@@ -11340,7 +11331,9 @@ async function captureScreens(args = {}) {
     }
 
     if (screens.length === 0) {
-      throw new Error(firstError || 'Screen capture returned no image files. Check macOS Screen Recording permission for the JASPER Local Agent process.');
+      throw new Error(firstError
+        ? screenCaptureErrorMessage([firstError])
+        : 'Screen capture returned no image files. Check macOS Screen Recording permission for Jasper.');
     }
 
     return {
@@ -13103,12 +13096,8 @@ const modelRouter = createModelRouter({
     await atomicWriteFile(MODEL_ROUTES_FILE, `${JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), routes }, null, 2)}\n`);
   },
   getApiKey: async (providerId) => envValueForProvider(providerDefinition(providerId)),
-  // Guarded spawn, so the kill switch also stops Claude and ChatGPT plan calls.
+  // Apply the kill switch to Claude subscription calls.
   spawnImpl: spawn,
-  // Only the part, the plan and the plain error: never the request itself.
-  onRouteFallback: ({ component, provider, reason }) => {
-    console.warn(`[model-router] ${component}: ${provider} could not answer, so Jasper used its built-in path. ${String(reason || '').slice(0, 200)}`);
-  },
 });
 
 
@@ -14000,6 +13989,7 @@ async function handleAgentRequest(req, res) {
       service: 'JASPER Local Agent',
       build: BUILD_IDENTITY,
       buildDiagnostic: BUILD_IDENTITY_DIAGNOSTIC,
+      clientKeyRequired: requiresLaunchClientKey(),
       capabilities,
       allowedApps: Object.keys(appMap),
       notifications: notificationCenter.stats(),

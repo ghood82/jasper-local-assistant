@@ -1,4 +1,5 @@
 import React, { Component } from 'react';
+import { useRestoredUiSetting } from '../../hooks/useRestoredUiSetting';
 import { JasperDashboardShell, type JasperDashboardShellProps } from '../JasperDashboardShell';
 import { JasperPresenceShell } from './JasperPresenceShell';
 import { clearUiShellQueryOverride, resolveUiShellVersion, UI_SHELL_STORAGE_KEY, type UiShellVersion } from './presenceModel';
@@ -35,7 +36,7 @@ const readStoredShell = () => {
 };
 
 export const JasperExperienceRoot: React.FC<JasperExperienceRootProps> = ({ classicOverlay, ...props }) => {
-  const [shellVersion, setShellVersion] = React.useState<UiShellVersion>(() => resolveUiShellVersion({
+  const [shellVersion, setShellVersion] = useRestoredUiSetting<UiShellVersion>(UI_SHELL_STORAGE_KEY, () => resolveUiShellVersion({
     search: window.location.search,
     stored: readStoredShell(),
     runtimeDefault: process.env.JASPER_UI_SHELL_DEFAULT || 'classic',

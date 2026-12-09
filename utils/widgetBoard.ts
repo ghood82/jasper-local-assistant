@@ -325,11 +325,13 @@ function load(): BoardWidget[] {
   }
 }
 
-function commit(next: BoardWidget[], { persist = true } = {}) {
+function commit(next: BoardWidget[], replay?: () => void) {
   loaded = next;
+  if (replayingEdits) return;
+  if (replay) pendingEdits.push(replay);
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* private window: keep in memory */ }
   for (const listener of listeners) listener();
-  if (persist) scheduleSave();
+  if (replay) scheduleSave();
 }
 
 // --- Saving to the JASPER folder ------------------------------------------------
@@ -344,37 +346,48 @@ const RETRY_DELAY_MS = 15000;
 let persistence: BoardPersistence | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
-let saving = false;
-// True while the folder copy is unreadable: never overwrite a file the user
-// may be fixing by hand. Cleared by the next successful load.
-let saveBlocked = false;
+let saving: Promise<void> | null = null;
+// An unavailable or unreadable folder must never receive the browser's cache.
+let folderReady = false;
+let replayingEdits = false;
+let pendingEdits: Array<() => void> = [];
 
 function scheduleSave(delay = SAVE_DELAY_MS) {
   dirty = true;
-  if (!persistence || saveBlocked) return;
+  if (!persistence || !folderReady) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveTimer = null; void flushSave(); }, delay);
 }
 
 async function flushSave() {
-  if (!persistence || saveBlocked || !dirty) return;
+  if (!persistence || !folderReady || !dirty) return;
   if (saving) { scheduleSave(); return; }
-  saving = true;
+  const adapter = persistence;
+  const edits = pendingEdits;
+  const count = edits.length;
+  const snapshot = board();
   dirty = false;
-  try {
-    await persistence.save(board());
-  } catch {
-    // Helper not running or busy: try again later; this browser keeps the copy.
-    scheduleSave(RETRY_DELAY_MS);
-  } finally {
-    saving = false;
-  }
+  const write = (async () => {
+    try {
+      await adapter.save(snapshot);
+      edits.splice(0, count); // Changes made during this write still need saving.
+    } catch {
+      if (edits === pendingEdits) scheduleSave(RETRY_DELAY_MS);
+    }
+  })();
+  saving = write;
+  await write;
+  if (saving === write) saving = null;
 }
 
 // Loads the saved board, then keeps saving changes. Safe to call again (for
 // example when the helper restarts); the latest call wins.
 export async function connectBoardPersistence(next: BoardPersistence): Promise<'loaded' | 'migrated' | 'empty' | 'unreadable' | 'offline' | 'kept-local'> {
   persistence = next;
+  folderReady = false;
+  // Reading before an outstanding save finishes can resurrect its old snapshot.
+  if (saving) await saving;
+  if (persistence !== next) return 'offline';
   let remote: Awaited<ReturnType<BoardPersistence['load']>>;
   try {
     remote = await next.load();
@@ -382,24 +395,24 @@ export async function connectBoardPersistence(next: BoardPersistence): Promise<'
     return 'offline';
   }
   if (persistence !== next) return 'offline';
-  if (remote.unreadable) {
-    saveBlocked = true;
-    return 'unreadable';
-  }
-  saveBlocked = false;
+  if (remote.unreadable) return 'unreadable';
+  folderReady = true;
   if (!remote.exists) {
-    if (!board().length) return 'empty';
+    if (!board().length && !dirty) return 'empty';
     // First run with the folder: move this browser's board into it.
     scheduleSave(0);
     return 'migrated';
   }
+  loaded = remote.widgets.filter(item => item && WIDGET_TYPES.includes(item.type) && item.id).slice(0, MAX_WIDGETS);
+  // Replay everything the folder has not yet acknowledged, including failed saves.
+  replayingEdits = true;
+  try { for (const edit of pendingEdits) edit(); }
+  finally { replayingEdits = false; }
+  commit(board());
   if (dirty) {
-    // Changed since the last save (for example while the helper was down):
-    // this browser's board is newer, so it replaces the folder copy.
     scheduleSave();
     return 'kept-local';
   }
-  commit(remote.widgets.filter(item => item && WIDGET_TYPES.includes(item.type) && item.id).slice(0, MAX_WIDGETS), { persist: false });
   return 'loaded';
 }
 
@@ -409,8 +422,9 @@ export function disconnectBoardPersistence() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
   dirty = false;
-  saving = false;
-  saveBlocked = false;
+  saving = null;
+  folderReady = false;
+  pendingEdits = [];
 }
 
 export const flushBoardSave = flushSave;
@@ -437,10 +451,10 @@ export const widgetBoard = {
       const old = board()[existing];
       const keepRefresh = !widget.refresh && old.refresh && old.type === widget.type;
       next[existing] = { ...widget, id: old.id, ...(keepRefresh ? { refresh: old.refresh, refreshedAt: old.refreshedAt } : {}) };
-      commit(next);
+      commit(next, () => widgetBoard.upsert(widget));
       return 'updated';
     }
-    commit([widget, ...board()].slice(0, MAX_WIDGETS));
+    commit([widget, ...board()].slice(0, MAX_WIDGETS), () => widgetBoard.upsert(widget));
     return 'added';
   },
   // position: "top", "bottom", "up", "down", or a 1-based slot number.
@@ -458,7 +472,7 @@ export const widgetBoard = {
     const next = [...board()];
     const [item] = next.splice(from, 1);
     next.splice(to, 0, item);
-    commit(next);
+    commit(next, () => widgetBoard.move(id, position));
     return true;
   },
   patch(id: string, fields: Partial<BoardWidget>) {
@@ -466,16 +480,16 @@ export const widgetBoard = {
     if (index < 0) return false;
     const next = [...board()];
     next[index] = { ...next[index], ...fields, id };
-    commit(next);
+    commit(next, () => widgetBoard.patch(id, fields));
     return true;
   },
   remove(id: string) {
     const next = board().filter(item => item.id !== id);
     if (next.length === board().length) return false;
-    commit(next);
+    commit(next, () => widgetBoard.remove(id));
     return true;
   },
-  clear() { commit([]); },
+  clear() { commit([], () => widgetBoard.clear()); },
 };
 
 // Voice tool: showWidget. fetchOutput runs a connector tool for refreshes.

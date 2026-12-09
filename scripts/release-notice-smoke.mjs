@@ -39,6 +39,12 @@ assert.equal(found.version, '0.1.0-beta.2');
 assert.equal(found.page, page('v0.1.0-beta.2'));
 assert.match(found.installer, /darwin-arm64\.dmg$/, 'the installer for this Mac is chosen');
 assert.equal(newestRelease(releases, { currentVersion: '0.1.0-beta.1', repo, arch: 'x64' }).installer.endsWith('x64.dmg'), true);
+const armOnly = release('v0.2.0', { assets: [asset('v0.2.0', 'Jasper-Alpha-arm64.dmg')] });
+const onIntel = { currentVersion: '0.1.0', repo, arch: 'x64' };
+assert.equal(newestRelease([armOnly], onIntel).installer, null, 'Intel falls back to the release page for an arm64-only release');
+const universal = release('v0.2.0', { assets: [...armOnly.assets, asset('v0.2.0', 'Jasper-Alpha-universal.dmg')] });
+assert.match(newestRelease([universal], onIntel).installer, /universal\.dmg$/);
+assert.match(newestRelease([universal], { ...onIntel, arch: 'arm64' }).installer, /arm64\.dmg$/);
 assert.equal(newestRelease(releases, { currentVersion: '0.1.0-beta.2', repo, arch: 'arm64' }), null, 'nothing newer');
 assert.equal(newestRelease([release('v0.1.0')], { currentVersion: '0.1.0-beta.9', repo, arch: 'arm64' }).version, '0.1.0', 'a final release beats its betas');
 assert.equal(newestRelease([release('v0.2.0', { assets: [{ name: 'x.dmg', browser_download_url: 'https://evil.example/x.dmg' }] })],
@@ -99,12 +105,60 @@ reply = () => ({ ok: false, status: 403, json: async () => ({}) });
 await notice.checkNow();
 assert.equal(shown.at(-1).message, 'Jasper couldn’t check for updates', 'a GitHub error is reported, not treated as up to date');
 
+// Launch Services can fail after the tester chooses Download.
+reply = () => ({ ok: true, json: async () => releases });
+answer = 0;
+notice.shell.openExternal = async () => { throw new Error('No browser available'); };
+await notice.checkNow();
+assert.match(shown.at(-1).message, /browser/i);
+assert.ok(shown.at(-1).detail.includes(found.page));
+
+// Reopening partway through the day waits only for the remaining time. Leaving
+// Jasper open triggers subsequent checks, and quitting clears the pending timer.
+let pending = null;
+const timers = {
+  setTimeout(callback, delay) { pending = { callback, delay }; return pending; },
+  clearTimeout(timer) { assert.equal(timer, pending); pending = null; },
+};
+const stop = notice.startBackgroundChecks(timers);
+const advance = async () => {
+  const timer = pending;
+  now += timer.delay;
+  await timer.callback();
+};
+answer = 1;
+const beforeScheduled = fetches;
+now += CHECK_INTERVAL_MS / 2;
+assert.equal(pending.delay, 20_000);
+await advance();
+assert.equal(fetches, beforeScheduled);
+assert.equal(pending.delay, CHECK_INTERVAL_MS / 2 - 20_000);
+await advance();
+assert.equal(fetches, beforeScheduled + 1);
+assert.equal(pending.delay, CHECK_INTERVAL_MS);
+await advance();
+assert.equal(fetches, beforeScheduled + 2);
+const showDialog = notice.dialog.showMessageBox;
+notice.dialog.showMessageBox = async options => {
+  now += CHECK_INTERVAL_MS + 1;
+  return showDialog(options);
+};
+await advance();
+assert.equal(pending.delay, 0, 'a check that became due while Later was displayed runs after dismissal');
+notice.dialog.showMessageBox = showDialog;
+await advance();
+assert.equal(pending.delay, CHECK_INTERVAL_MS);
+stop();
+assert.equal(pending, null);
+
 // Desktop wiring: the menu uses the notice unless signed updates are enabled,
 // and only packaged unsigned builds check in the background.
 const main = await fs.readFile(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
 assert.match(main, /label: 'Check for Updates…', click: \(\) => \{ void showUpdates\(\); \}/);
-assert.match(main, /if \(await signedUpdatesEnabled\(lastAppRoot\)\) return desktopUpdates\?\.show\(\);\n  return releaseNotice\?\.checkNow\(\);/);
+assert.match(main, /if \(await signedUpdatesEnabled\(lastAppRoot\)\) await desktopUpdates\?\.show\(\);\s+else await releaseNotice\?\.checkNow\(\);/);
 assert.match(main, /if \(app\.isPackaged && !\(await signedUpdatesEnabled\(appRoot\)\)\) \{/);
+
+assert.match(main, /app\.once\('before-quit', releaseNotice\.startBackgroundChecks\(\)\)/);
 
 await fs.rm(stateDir, { recursive: true, force: true });
 console.log('Release notice checks passed: newest GitHub release, trusted links only, daily quiet check, Download opens the installer.');

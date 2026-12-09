@@ -33,6 +33,10 @@ let capabilitySource = 'generated';
 // same key to the window it opened, so only then can every action require it.
 let clientKeyRequired = false;
 
+export function requiresLaunchClientKey() {
+  return clientKeyRequired;
+}
+
 export function setDashboardCapability(value) {
   const next = String(value || '').trim();
   if (!CAPABILITY_PATTERN.test(next)) throw new Error('The dashboard key must be 32-256 URL-safe characters.');
@@ -44,13 +48,16 @@ export function readDashboardCapabilityFromLauncher(env = process.env) {
   const fdValue = env[DASHBOARD_CAPABILITY_FD_ENV];
   delete env[DASHBOARD_CAPABILITY_FD_ENV];
   if (fdValue === undefined) return { source: capabilitySource };
+  if (!/^[1-9]\d*$/.test(fdValue) || !Number.isSafeInteger(Number(fdValue)) || Number(fdValue) < 3) {
+    throw new Error('Invalid dashboard key descriptor. Restart Jasper from its launcher.');
+  }
   const fd = Number(fdValue);
   try {
     setDashboardCapability(fs.readFileSync(fd, 'utf8'));
     clientKeyRequired = true;
     return { source: capabilitySource };
   } catch (error) {
-    return { source: capabilitySource, problem: `the dashboard key from the launcher could not be read (${error?.code || 'invalid key'})` };
+    throw new Error(`Could not read the dashboard key from the launcher (${error?.code || 'invalid key'}). Restart Jasper from its launcher.`);
   } finally {
     try { fs.closeSync(fd); } catch {}
   }

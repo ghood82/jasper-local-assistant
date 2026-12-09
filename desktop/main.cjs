@@ -193,8 +193,12 @@ async function signedUpdatesEnabled(appRoot) {
 }
 
 async function showUpdates() {
-  if (await signedUpdatesEnabled(lastAppRoot)) return desktopUpdates?.show();
-  return releaseNotice?.checkNow();
+  try {
+    if (await signedUpdatesEnabled(lastAppRoot)) await desktopUpdates?.show();
+    else await releaseNotice?.checkNow();
+  } catch (error) {
+    log('Could not show the update dialog.', { message: error.message });
+  }
 }
 let localAgent = null;
 let expectedBuildIdentity = null;
@@ -1638,8 +1642,7 @@ async function start() {
   releaseNotice = new ReleaseNotice({ app, dialog, shell, currentVersion: expectedBuildIdentity.version,
     stateDir: app.getPath('userData'), log });
   if (app.isPackaged && !(await signedUpdatesEnabled(appRoot))) {
-    // A quiet daily check after start-up settles; it only ever offers a Download button.
-    setTimeout(() => { void releaseNotice.checkInBackground().catch(() => {}); }, 20000).unref?.();
+    app.once('before-quit', releaseNotice.startBackgroundChecks());
   }
   const localAgentHealthy = await ensureHelperWithRetry({
     ensure: async attempt => {

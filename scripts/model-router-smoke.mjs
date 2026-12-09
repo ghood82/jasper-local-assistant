@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events';
-import fsp from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {
   MODEL_COMPONENT_IDS,
@@ -192,12 +191,13 @@ function fakeClaudeSpawn(reply, calls) {
     child.stderr = new EventEmitter();
     child.kill = () => {};
     let input = '';
-    child.stdin = { end: (text) => {
+    child.stdin = new EventEmitter();
+    child.stdin.end = (text) => {
       input = text;
       calls.push({ command, args, env: options.env, input: JSON.parse(input) });
       const lines = [{ type: 'system', subtype: 'init' }, { type: 'assistant' }, reply].map(line => JSON.stringify(line)).join('\n');
       setImmediate(() => { child.stdout.emit('data', `${lines}\n`); child.emit('close', 0); });
-    } };
+    };
     return child;
   };
 }
@@ -235,96 +235,41 @@ const signedOut = createModelRouter({
 await assert.rejects(signedOut.completeIfRouted('brain', { prompt: 'x' }), /claude auth login/);
 delete process.env.ANTHROPIC_API_KEY;
 
-// ChatGPT subscription runs through the local Codex CLI signed in with ChatGPT.
-// It reads the answer from a file, never sends an OpenAI key, and hands the
-// job back to Jasper's built-in path if the plan can't answer.
-function fakeCodexSpawn({ answer = '', code = 0, stderr = '' }, calls) {
-  return (command, args, options) => {
+// Existing ChatGPT plan selections stay paused until their owner picks a replacement.
+// Explicitly selecting it cannot launch an agent with access to local tools.
+let spawned = false;
+const retiredPlan = createModelRouter({
+  readRoutes: async () => ({ memory: { provider: 'chatgpt-subscription' }, calls: { provider: 'gemini' } }),
+  writeRoutes: async () => {},
+  getApiKey: async () => '',
+  spawnImpl: () => { spawned = true; throw new Error('unexpected CLI launch'); },
+});
+await assert.rejects(retiredPlan.completeIfRouted('memory', { prompt: 'notes' }), /Choose another provider/);
+assert.match((await retiredPlan.test({ route: { provider: 'chatgpt-subscription' } })).message, /Choose another provider/);
+assert.match((await retiredPlan.test({ component: 'memory' })).message, /Choose another provider/);
+assert.match((await retiredPlan.status()).components.find(c => c.id === 'memory').routeUnavailableReason, /Choose another provider/);
+assert.equal((await retiredPlan.routeFor('calls')).provider, 'gemini');
+assert.equal((await retiredPlan.status()).providers.some(provider => provider.id === 'chatgpt-subscription'), false);
+await assert.rejects(retiredPlan.save({ component: 'memory', route: { provider: 'chatgpt-subscription' } }), /Choose another provider/);
+await assert.rejects(retiredPlan.completeWithRoute({ provider: 'chatgpt-subscription' }, { prompt: 'notes' }), /Choose another provider/);
+assert.equal(spawned, false);
+
+// If the supported CLI closes stdin early, the router reports its exit.
+const earlyExit = createModelRouter({
+  readRoutes: async () => ({ memory: { provider: 'claude-subscription' } }),
+  spawnImpl: () => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
-    child.kill = () => {};
-    child.stdin = { end: async (input) => {
-      const answerPath = args[args.indexOf('--output-last-message') + 1];
-      const imageAt = args.indexOf('--image');
-      const images = imageAt >= 0 ? args.slice(imageAt + 1) : [];
-      calls.push({ command, args, env: options.env, cwd: options.cwd, input, images: await Promise.all(images.map(file => fsp.readFile(file))) });
-      if (answer) await fsp.writeFile(answerPath, `${answer}\n`);
-      setImmediate(() => {
-        if (stderr) child.stderr.emit('data', stderr);
-        child.emit('close', code);
-      });
-    } };
+    child.stdin = new EventEmitter();
+    child.stdin.end = () => setImmediate(() => {
+      child.stdin.emit('error', Object.assign(new Error('closed pipe'), { code: 'EPIPE' }));
+      child.emit('close', 1);
+    });
     return child;
-  };
-}
-process.env.OPENAI_API_KEY = 'sk-placeholder-should-not-leak';
-const codexCalls = [];
-const fallbacks = [];
-const chatgpt = createModelRouter({
-  readRoutes: async () => ({ memory: { provider: 'chatgpt-subscription' }, meetings: { provider: 'chatgpt-subscription', model: 'gpt-5.5' }, vision: { provider: 'chatgpt-subscription' } }),
-  writeRoutes: async () => {},
-  getApiKey: async () => '',
-  spawnImpl: fakeCodexSpawn({ answer: 'plan says hi' }, codexCalls),
-  onRouteFallback: info => fallbacks.push(info),
+  },
 });
-assert.deepEqual(normalizeRoute({ provider: 'chatgpt-subscription' }), { provider: 'chatgpt-subscription', model: 'default' });
-const planAnswer = await chatgpt.completeIfRouted('memory', { system: 'Be brief.', prompt: 'summarize this' });
-assert.equal(planAnswer.text, 'plan says hi');
-assert.equal(codexCalls[0].command, 'codex');
-const codexArgs = codexCalls[0].args;
-assert.equal(codexArgs[0], 'exec');
-for (const flag of ['--ephemeral', '--skip-git-repo-check', '--ignore-user-config']) assert(codexArgs.includes(flag), flag);
-assert.equal(codexArgs[codexArgs.indexOf('--sandbox') + 1], 'read-only');
-assert.equal(codexArgs[codexArgs.indexOf('-C') + 1], codexCalls[0].cwd, 'Codex works in its own empty folder');
-assert(!codexArgs.includes('-m'), '"default" lets Codex pick the model');
-assert.equal(codexArgs.at(-1), '-', 'the request goes in on stdin');
-assert.match(codexCalls[0].input, /Do not run commands/);
-assert.match(codexCalls[0].input, /Be brief\.\n\nsummarize this$/);
-assert.equal(codexCalls[0].env.OPENAI_API_KEY, undefined, 'the OpenAI key must not be passed, or the plan is bypassed');
-await assert.rejects(fsp.access(codexCalls[0].cwd), 'the folder is removed afterwards');
-assert.equal((await chatgpt.status()).providers.find(p => p.id === 'chatgpt-subscription').configured, true);
-await chatgpt.completeIfRouted('meetings', { prompt: 'notes' });
-assert.equal(codexCalls[1].args[codexCalls[1].args.indexOf('-m') + 1], 'gpt-5.5');
-// Eyes: images are files given after the request.
-await chatgpt.completeIfRouted('vision', { prompt: 'what is this?', images: [{ mimeType: 'image/png', data: 'AA==' }] });
-const visionArgs = codexCalls[2].args;
-assert.equal(visionArgs[visionArgs.indexOf('--image') - 1], '-', '--image comes last, so it cannot swallow the stdin marker');
-assert.match(visionArgs.at(-1), /image-1\.png$/);
-assert.deepEqual([...codexCalls[2].images[0]], [0]);
-assert.equal(fallbacks.length, 0);
-
-// The plan can't answer: the caller falls back to its built-in path...
-const limited = createModelRouter({
-  readRoutes: async () => ({ memory: { provider: 'chatgpt-subscription' } }),
-  writeRoutes: async () => {},
-  getApiKey: async () => '',
-  spawnImpl: fakeCodexSpawn({ code: 1, stderr: 'user\nsummarize this\nERROR: You\'ve hit your usage limit. Try again later.\n' }, []),
-  onRouteFallback: info => fallbacks.push(info),
-});
-assert.equal(await limited.completeIfRouted('memory', { prompt: 'summarize this' }), null);
-assert.equal(fallbacks[0].component, 'memory');
-assert.equal(fallbacks[0].provider, 'chatgpt-subscription');
-assert.match(fallbacks[0].reason, /usage limit/);
-// ...while the Test button shows the real reason.
-assert.match((await limited.test({ route: { provider: 'chatgpt-subscription' } })).message, /ChatGPT plan's usage limit/);
-const signedOutPlan = createModelRouter({
-  readRoutes: async () => ({}), writeRoutes: async () => {}, getApiKey: async () => '',
-  spawnImpl: fakeCodexSpawn({ code: 1, stderr: 'ERROR: Not logged in. Run codex login.\n' }, []),
-});
-assert.match((await signedOutPlan.test({ route: { provider: 'chatgpt-subscription' } })).message, /codex login/);
-// Words in the user's own text (echoed by Codex) must not read as a sign-in error.
-const echoed = createModelRouter({
-  readRoutes: async () => ({}), writeRoutes: async () => {}, getApiKey: async () => '',
-  spawnImpl: fakeCodexSpawn({ code: 1, stderr: 'user\nplease sign in to the portal and check the rate limit\n' }, []),
-});
-assert.match((await echoed.test({ route: { provider: 'chatgpt-subscription' } })).message, /exited with code 1/);
-const missing = createModelRouter({
-  readRoutes: async () => ({}), writeRoutes: async () => {}, getApiKey: async () => '',
-  spawnImpl: () => { const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => {}; child.stdin = { end: () => setImmediate(() => child.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }))) }; return child; },
-});
-assert.match((await missing.test({ route: { provider: 'chatgpt-subscription' } })).message, /Codex is not installed/);
-delete process.env.OPENAI_API_KEY;
+await assert.rejects(earlyExit.completeIfRouted('memory', { prompt: 'notes' }), /Claude Code exited with code 1/);
 
 assert(Object.keys(MODEL_PROVIDERS).length >= 8);
 console.log(`Model router smoke passed (${Object.keys(MODEL_PROVIDERS).length} providers, ${MODEL_COMPONENT_IDS.length} components).`);

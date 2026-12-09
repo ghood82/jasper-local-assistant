@@ -24,6 +24,7 @@ type Component = {
   default: string;
   needsVision: boolean;
   route: Route | null;
+  routeUnavailableReason?: string;
 };
 
 type Status = { providers: Provider[]; components: Component[] };
@@ -189,13 +190,19 @@ export function AiModelsPanel() {
                       }}
                     >
                       <option value="default">Jasper default</option>
+                      {component.routeUnavailableReason && component.route?.provider === draft.provider && (
+                        <option value={draft.provider} disabled>Previous model unavailable</option>
+                      )}
                       {status.providers.map(option => (
                         <option key={option.id} value={option.id}>
                           {option.label}{option.configured ? '' : ' — needs a key'}
                         </option>
                       ))}
                     </select>
-                    {draft.provider !== 'default' && (
+                    {component.routeUnavailableReason && component.route?.provider === draft.provider && (
+                      <span className="jx-chip jx-chip-orange">{component.routeUnavailableReason}</span>
+                    )}
+                    {draft.provider !== 'default' && provider && (
                       <>
                         <input
                           className="jx-input"

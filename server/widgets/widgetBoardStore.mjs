@@ -7,7 +7,8 @@
 // The file is checked on the way in and out: only known card types, at most
 // 12 cards, and a size cap, so a hand-edited or damaged file cannot break Home.
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const WIDGET_BOARD_FILE = path.join('Widgets', 'board.json');
@@ -61,9 +62,14 @@ export function createWidgetBoardStore({ rootDir, now = () => new Date() } = {})
     if (Buffer.byteLength(text) > MAX_BYTES) return { ok: false, message: 'The Home board is too large to save.' };
     const target = file();
     await mkdir(path.dirname(target), { recursive: true });
-    const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temp, text, 'utf8');
-    await rename(temp, target);
+    const temp = `${target}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, text, 'utf8');
+      await rename(temp, target);
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
     return { ok: true, saved: clean.length, updatedAt, file: target, message: `Saved ${clean.length} Home card${clean.length === 1 ? '' : 's'}.` };
   }
 

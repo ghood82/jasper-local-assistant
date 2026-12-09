@@ -1193,9 +1193,14 @@ export function createGmailEmailStore({
     });
   }
 
+  function fixtureThreads(account) {
+    return fixtures.threads.filter(thread => thread.accountId === account.accountId
+      || (thread.accountId === undefined && fixtures.accounts?.length === 1));
+  }
+
   async function fetchThread(account, threadId) {
     if (fixtures?.threads) {
-      const thread = fixtures.threads.find(item => String(item.id || item.threadId) === String(threadId));
+      const thread = fixtureThreads(account).find(item => String(item.id || item.threadId) === String(threadId));
       if (!thread) throw new Error(`Fixture thread ${threadId} not found.`);
       return publicThreadSummary(account, { ...thread, id: thread.id || thread.threadId });
     }
@@ -1203,13 +1208,30 @@ export function createGmailEmailStore({
     return publicThreadSummary(account, thread);
   }
 
-  async function listRecentThreads(args = {}) {
+  // Only the ordinary all-account inbox belongs in the dashboard cache.
+  // Account searches and custom windows read their own results without
+  // replacing saved drafts or the list shown when the dashboard next opens.
+  function isDefaultDigest(args) {
+    return args.accountId === undefined && !String(args.query || '').trim()
+      && args.lookbackDays === undefined && args.days === undefined;
+  }
+
+  async function digestSource(args) {
     const source = await activeSource();
+    const connected = source.accounts.filter(account => account.connected);
+    const id = typeof args.accountId === 'string' ? args.accountId.trim() : '';
+    const accounts = args.accountId === undefined ? connected : connected.filter(account => account.accountId === id);
+    return { ...source, accounts };
+  }
+
+  const missingDigestAccount = () => ({ ok: false, message: 'Choose an exact connected email account.', items: [], counts: digestCounts([]) });
+
+  async function listRecentThreads(source, args) {
+    const accounts = source.accounts;
     if (source.kind === 'mac-mail') {
-      const listing = await macMail.listThreads(args);
+      const listing = await macMail.listThreads({ ...args, accountId: args.accountId === undefined ? undefined : accounts[0].accountId });
       return { ...listing, threads: (listing.threads || []).map(macMailThreadSummary) };
     }
-    const accounts = source.accounts.filter(account => account.connected);
     if (!accounts.length) {
       return {
         ok: false,
@@ -1221,13 +1243,13 @@ export function createGmailEmailStore({
     }
     const limit = clampNumber(args.limit, 1, 50, DEFAULT_LIMIT);
     const lookbackDays = clampNumber(args.lookbackDays || args.days, 1, 30, DEFAULT_LOOKBACK_DAYS);
-    const query = String(args.query || `in:inbox newer_than:${lookbackDays}d`).trim();
+    const query = String(args.query || '').trim() || `in:inbox newer_than:${lookbackDays}d`;
     const threads = [];
     const errors = [];
     for (const account of accounts) {
       try {
         if (fixtures?.threads) {
-          for (const thread of fixtures.threads.slice(0, limit)) {
+          for (const thread of fixtureThreads(account).slice(0, limit)) {
             threads.push(publicThreadSummary(account, { ...thread, id: thread.id || thread.threadId }));
           }
           continue;
@@ -1246,58 +1268,54 @@ export function createGmailEmailStore({
     return { ok: errors.length < accounts.length, message: `Loaded ${threads.length} Gmail thread${threads.length === 1 ? '' : 's'}.`, threads, errors };
   }
 
-  async function classifyMacMail(source, args) {
-    const accountById = new Map(source.accounts.map(account => [account.accountId, account]));
-    const listing = await listRecentThreads(args);
-    if (!listing.ok && !listing.threads?.length) return listing;
-    const items = (listing.threads || [])
-      .filter(thread => accountById.has(thread.accountId))
-      .map(thread => ({
-        ...classifyThread(accountById.get(thread.accountId), thread),
-        source: 'mac-mail',
-        ...(thread.openUrl ? { openUrl: thread.openUrl } : {}),
-      }))
-      .sort(sortTriage);
-    const cache = { updatedAt: nowIso(), query: args.query || '', source: 'mac-mail', items };
-    // persist: false (the background watch) leaves the dashboard's list alone.
-    if (args.persist !== false) await transactions.run('oauth', () => writeJson(triagePath, cache));
-    return {
-      ok: true,
-      message: `Classified ${items.length} email thread${items.length === 1 ? '' : 's'} from the Mac's Mail app.`,
-      updatedAt: cache.updatedAt,
-      items,
-      errors: listing.errors || [],
-      counts: digestCounts(items),
-    };
+  async function classifyEmails(args = {}) {
+    return classifyFromSource(await digestSource(args), args);
   }
 
-  async function classifyEmails(args = {}) {
-    const source = await activeSource();
-    if (source.kind === 'mac-mail') return classifyMacMail(source, args);
-    const accounts = source.accounts;
-    const accountById = new Map(accounts.map(account => [account.accountId, account]));
-    const listing = await listRecentThreads(args);
+  async function classifyFromSource(source, args) {
+    if (args.accountId !== undefined && !source.accounts.length) return missingDigestAccount();
+    const accountById = new Map(source.accounts.map(account => [account.accountId, account]));
+    const listing = await listRecentThreads(source, args);
     if (!listing.ok && !listing.threads?.length) return listing;
-    const items = listing.threads.filter(thread => accountById.has(thread.accountId)).map(thread => classifyThread(accountById.get(thread.accountId), thread)).sort(sortTriage);
-    const cache = {
-      updatedAt: nowIso(),
-      query: args.query || '',
-      items,
-    };
-    // persist: false (Jasper's background watch) reads without replacing the
-    // dashboard's saved triage list, so drafts recorded there are kept.
+    const mac = source.kind === 'mac-mail';
+    let items = (listing.threads || [])
+      .filter(thread => accountById.has(thread.accountId))
+      .map(thread => {
+        const item = classifyThread(accountById.get(thread.accountId), thread);
+        return mac ? { ...item, source: 'mac-mail', ...(thread.openUrl ? { openUrl: thread.openUrl } : {}) } : item;
+      }).sort(sortTriage);
+    const updatedAt = nowIso();
     await transactions.run('oauth', async () => {
-      const current = await readAccountsPrivate();
-      cache.items = items.filter(item => current.some(account => account.connected && account.accountId === item.accountId) && accountById.get(item.accountId)?.connectionGeneration === (accountGenerations.get(item.accountId) || 0));
-      if (args.persist !== false) await writeJson(triagePath, cache);
+      if (!mac) {
+        const current = await readAccountsPrivate();
+        items = items.filter(item => current.some(account => account.connected && account.accountId === item.accountId)
+          && accountById.get(item.accountId).connectionGeneration === (accountGenerations.get(item.accountId) || 0));
+      }
+      if (args.persist !== false && isDefaultDigest(args) && !listing.errors?.length) {
+        // An individual draft may have been saved before the first full scan.
+        const previous = await readJson(triagePath, null);
+        const drafts = new Map((Array.isArray(previous?.items) ? previous.items : [])
+          .filter(item => item?.draftSource === source.kind && item.status === 'drafted' && item.draftReply)
+          .map(item => [item.id, item]));
+        items = items.map(item => {
+          const draft = drafts.get(item.id);
+          if (!draft || draft.accountId !== item.accountId || draft.threadId !== item.threadId || draft.receivedAt !== item.receivedAt) return item;
+          return { ...item, status: 'drafted', draftReply: draft.draftReply, draftSource: source.kind, confidence: draft.confidence };
+        });
+        await writeJson(triagePath, {
+          source: source.kind, updatedAt, query: '', accountScoped: true,
+          inboxAccounts: [...accountById.keys()].sort(),
+          scanLimit: clampNumber(args.limit, 1, 50, DEFAULT_LIMIT), items,
+        });
+      }
     });
     return {
       ok: true,
-      message: `Classified ${cache.items.length} email thread${cache.items.length === 1 ? '' : 's'}.`,
-      updatedAt: cache.updatedAt,
-      items: cache.items,
+      message: `Classified ${items.length} email thread${items.length === 1 ? '' : 's'}${mac ? " from the Mac's Mail app" : ''}.`,
+      updatedAt,
+      items,
       errors: listing.errors || [],
-      counts: digestCounts(cache.items),
+      counts: digestCounts(items),
     };
   }
 
@@ -1313,9 +1331,11 @@ export function createGmailEmailStore({
 
   async function readDigest(args = {}) {
     const force = args.refresh === true || args.force === true;
-    const source = await activeSource();
+    const cached = isDefaultDigest(args) ? await readJson(triagePath, null) : null;
+    const source = await digestSource(args);
     const accounts = source.accounts;
-    if (!accounts.some(account => account.connected)) {
+    if (!accounts.length) {
+      if (args.accountId !== undefined) return missingDigestAccount();
       return {
         ok: true,
         message: source.macMail?.message || 'No connected Gmail accounts. Configure Gmail to enable email triage.',
@@ -1325,19 +1345,28 @@ export function createGmailEmailStore({
         counts: digestCounts([]),
       };
     }
-    const cached = await readJson(triagePath, null);
-    let items = Array.isArray(cached?.items) ? cached.items.filter(item => accounts.some(account => account.connected && account.accountId === item?.accountId)) : [];
+    const ids = accounts.map(account => account.accountId).sort();
+    // The oldest Gmail cache format contained only the full-inbox item list.
+    // Intermediate caches with a query but no scan scope must be refreshed.
+    const legacyGmail = source.kind === 'gmail' && Array.isArray(cached?.items) && !('source' in cached) && !('query' in cached);
+    const sameInbox = cached?.source === source.kind && cached.query === ''
+      && JSON.stringify(cached.inboxAccounts) === JSON.stringify(ids)
+      && cached.scanLimit >= clampNumber(args.limit, 1, 50, DEFAULT_LIMIT);
+    let items = Array.isArray(cached?.items) && (legacyGmail || sameInbox)
+      ? cached.items.filter(item => ids.includes(item?.accountId)) : [];
+    let updatedAt = cached?.updatedAt || nowIso();
     if (force || !items.length) {
-      const classified = await classifyEmails(args);
+      const classified = await classifyFromSource(source, args);
       if (!classified.ok) return classified;
       items = classified.items;
+      updatedAt = classified.updatedAt;
     }
     const limit = clampNumber(args.limit, 1, 20, 8);
     const visible = items.sort(sortTriage).slice(0, limit);
     return {
       ok: true,
       message: visible.length ? `${visible.length} prioritized email${visible.length === 1 ? '' : 's'} ready.` : 'Nothing in email needs attention right now.',
-      updatedAt: cached?.updatedAt || nowIso(),
+      updatedAt,
       items: visible,
       counts: digestCounts(items),
     };
@@ -1358,7 +1387,9 @@ export function createGmailEmailStore({
     const source = await activeSource();
     if (source.kind === 'mac-mail') {
       const raw = await macMail.getThread({ threadId, accountId: args.accountId });
-      if (!raw) return { ok: false, message: "That email is no longer in the Mac's Mail app." };
+      if (!raw) return { ok: false, message: !args.accountId && source.accounts.length > 1
+        ? 'Choose the exact Mail account for that thread.'
+        : "That email is no longer in the Mac's Mail app." };
       const thread = macMailThreadSummary(raw);
       return {
         ok: true,
@@ -1401,6 +1432,7 @@ export function createGmailEmailStore({
     if (!draft.ok) return { ok: false, ...draft, threadId, accountId: account.accountId };
     const item = {
       ...triageItem,
+      draftSource: source.kind,
       draftReply: draft.draftReply,
       status: 'drafted',
       confidence: draft.confidence,
@@ -1430,7 +1462,12 @@ export function createGmailEmailStore({
       const items = Array.isArray(cache.items) ? cache.items : [];
       const index = items.findIndex(existing => existing.id === item.id);
       if (index >= 0) items[index] = { ...items[index], ...item };
-      else items.unshift(item);
+      else {
+        // A one-thread draft cannot become an authoritative full-inbox list.
+        items.unshift(item);
+        cache.query ??= '';
+        cache.scanLimit = 0;
+      }
       await writeJson(triagePath, { ...cache, updatedAt: nowIso(), items: items.sort(sortTriage) });
     });
   }

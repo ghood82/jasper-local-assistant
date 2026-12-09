@@ -32,6 +32,15 @@ try {
     assert.equal(await apply(manager), null);
     assert.equal(await fs.readFile(privateFile, 'utf8'), 'PRIVATE_SENTINEL');
   });
+  await fixture(async ({ roots, manager, stage }) => {
+    const runtime = path.join(roots.runtimeRoot, '.jasper-autonomy');
+    await fs.mkdir(runtime);
+    const history = path.join(runtime, 'proactive-watch.json');
+    await fs.writeFile(history, JSON.stringify({ enabled: false }));
+    await stage(['runtime_state']);
+    await apply(manager);
+    await assert.rejects(fs.access(history), { code: 'ENOENT' });
+  });
   await fixture(async ({ roots, env, manager, privateFile, stage }) => {
     await saveAppConfig({ pendingStorageSwitch: { root: '/not-used' } }, env);
     await assert.rejects(() => stage(['private_records']), /storage move/);

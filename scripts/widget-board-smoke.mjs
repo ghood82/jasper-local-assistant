@@ -2,10 +2,10 @@
 // replacing a card by title, voice rearranging ("move X to the top"), and
 // self-refreshing cards that re-read a connector tool's JSON.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, mkdir, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildWidget, connectBoardPersistence, disconnectBoardPersistence, executeWidgetTool, isRefreshDue, parseToolJson, refreshWidget, widgetBoard, widgetDataFromOutput } from '../utils/widgetBoard.ts';
+import { buildWidget, connectBoardPersistence, disconnectBoardPersistence, executeWidgetTool, flushBoardSave, isRefreshDue, parseToolJson, refreshWidget, widgetBoard, widgetDataFromOutput } from '../utils/widgetBoard.ts';
 import { cleanBoard, createWidgetBoardStore } from '../server/widgets/widgetBoardStore.mjs';
 
 const show = args => executeWidgetTool(args);
@@ -185,6 +185,78 @@ try {
   await pause(800);
   const afterOffline = JSON.parse(await readFile(path.join(root, 'Widgets', 'board.json'), 'utf8'));
   assert.ok(afterOffline.widgets.some(item => item.title === 'While offline'));
+
+  // A pending initial read must not replace a populated folder with a fresh browser's cache.
+  disconnectBoardPersistence();
+  widgetBoard.clear();
+  disconnectBoardPersistence();
+  let finishLoad;
+  const writes = [];
+  const slow = connectBoardPersistence({
+    load: () => new Promise(resolve => { finishLoad = resolve; }),
+    save: async widgets => { writes.push(widgets.map(item => item.title)); },
+  });
+  await show({ type: 'stat', title: 'While loading', source: 's', dataJson: '{"value":1}' });
+  await flushBoardSave();
+  assert.deepEqual(writes, [], 'no save before the initial read returns');
+  finishLoad({ exists: true, widgets: [stat.widget] });
+  assert.equal(await slow, 'kept-local');
+  await flushBoardSave();
+  assert.deepEqual(writes, [['While loading', 'MRR']]);
+  assert.deepEqual(order(), writes[0]);
+
+  // Reconnect after a failed write: keep edits on both sides of the new load.
+  disconnectBoardPersistence();
+  const named = title => ({ ...stat.widget, id: title, title });
+  let disk = [named('Folder')];
+  let failWrite = true;
+  const retrying = {
+    load: async () => ({ exists: true, widgets: disk }),
+    save: async widgets => { if (failWrite) throw new Error('offline'); disk = widgets; },
+  };
+  assert.equal(await connectBoardPersistence(retrying), 'loaded');
+  widgetBoard.upsert(named('Before reconnect'));
+  await flushBoardSave();
+  assert.deepEqual(disk.map(item => item.title), ['Folder']);
+  const reconnect = connectBoardPersistence({ ...retrying, load: () => new Promise(resolve => { finishLoad = resolve; }) });
+  widgetBoard.upsert(named('During reconnect'));
+  finishLoad(await retrying.load());
+  assert.equal(await reconnect, 'kept-local');
+  failWrite = false;
+  await flushBoardSave();
+  assert.deepEqual(order(), ['During reconnect', 'Before reconnect', 'Folder']);
+  assert.deepEqual(disk.map(item => item.title), order());
+
+  // Reconnect also waits for an in-flight write; new edits survive its acknowledgement.
+  let finishWrite;
+  let reads = 0;
+  await connectBoardPersistence({
+    ...retrying,
+    save: widgets => new Promise(resolve => { finishWrite = () => { disk = widgets; resolve(); }; }),
+  });
+  widgetBoard.upsert(named('Saving'));
+  const writing = flushBoardSave();
+  const waitingForWrite = connectBoardPersistence({ ...retrying, load: () => { reads++; return retrying.load(); } });
+  widgetBoard.upsert(named('While saving'));
+  assert.equal(reads, 0);
+  finishWrite();
+  await writing;
+  assert.equal(await waitingForWrite, 'kept-local');
+  assert.equal(reads, 1);
+  await flushBoardSave();
+  assert.deepEqual(order(), ['While saving', 'Saving', 'During reconnect', 'Before reconnect', 'Folder']);
+  assert.deepEqual(disk.map(item => item.title), order());
+
+  // Concurrent writers each replace the target from their own temporary file.
+  const widgetsDir = path.join(root, 'Widgets');
+  const results = await Promise.all(Array.from({ length: 12 }, (_, i) => store.save({ widgets: [named('Card ' + i)] })));
+  assert.ok(results.every(result => result.ok));
+  assert.match((await store.load()).widgets[0].title, /^Card \d+$/);
+  assert.deepEqual(await readdir(widgetsDir), ['board.json']);
+  const badRoot = path.join(root, 'rename-failure');
+  await mkdir(path.join(badRoot, 'Widgets', 'board.json'), { recursive: true });
+  await assert.rejects(createWidgetBoardStore({ rootDir: badRoot }).save({ widgets: [] }));
+  assert.deepEqual(await readdir(path.join(badRoot, 'Widgets')), ['board.json']);
 
   // A damaged file is never overwritten.
   disconnectBoardPersistence();

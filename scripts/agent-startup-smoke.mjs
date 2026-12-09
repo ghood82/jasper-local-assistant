@@ -125,7 +125,7 @@ const fakeAgentServer = http.createServer((req, res) => {
   fakeAgent.requests.push(`${req.method} ${req.url}`);
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'JASPER Local Agent', build: fakeAgent.build }));
+    res.end(JSON.stringify({ ok: true, service: 'JASPER Local Agent', build: fakeAgent.build, clientKeyRequired: fakeAgent.clientKeyRequired }));
     return;
   }
   res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -150,6 +150,14 @@ async function runWrapper(url, extra = {}) {
 }
 
 try {
+  await check('dev directs the user to the launcher that owns a keyed helper', async () => {
+    fakeAgent.clientKeyRequired = true;
+    const run = await runWrapper(`http://127.0.0.1:${fakePort}`, { JASPER_ACCEPT_RUNNING_AGENT: '1' });
+    assert.equal(run.code, 2);
+    assert.deepEqual(run.ran, []);
+    assert.match(run.output, /belongs to another launch/);
+    fakeAgent.clientKeyRequired = false;
+  });
   for (const form of ['', '/', '/health', '/health/']) {
     await check(`dev reuses a matching agent when JASPER_LOCAL_AGENT_URL is the base${form ? ` with "${form}"` : ''}`, async () => {
       fakeAgent.build = checkoutBuild;

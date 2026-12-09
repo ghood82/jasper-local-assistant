@@ -251,6 +251,58 @@ await test('the email store uses Mail when no Gmail account is connected', async
   assert.match(staged.message, /Mac's Mail app/);
 });
 
+await test('a shared conversation stays inside each Mail account', async () => {
+  const fixture = new DatabaseSync(indexPath);
+  try {
+    fixture.prepare('UPDATE messages SET conversation_id = 200 WHERE ROWID = 50').run();
+  } finally { fixture.close(); }
+  const mail = reader();
+  const homeId = `mail-${ICLOUD.toLowerCase()}`;
+  const workId = `mail-${GMAIL.toLowerCase()}`;
+  const all = await mail.listThreads();
+  const copies = all.threads.filter(thread => thread.threadId === 'mail-c200');
+  assert.equal(copies.length, 2);
+  const msgs = thread => thread.messages.map(m => m.rowId);
+  assert.deepEqual(msgs(copies.find(thread => thread.accountId === workId)), [20, 21]);
+  assert.deepEqual(msgs(copies.find(thread => thread.accountId === homeId)), [50]);
+  const homeOnly = await mail.listThreads({ accountId: homeId });
+  assert.deepEqual(homeOnly.accounts.map(a => a.accountId), [homeId]);
+  assert.deepEqual(msgs(homeOnly.threads[0]), [50]);
+  assert.deepEqual(msgs(await mail.getThread({ threadId: 'mail-c200', accountId: homeId })), [50]);
+  assert.equal(await mail.getThread({ threadId: 'mail-c200' }), null);
+  const store = createGmailEmailStore({ storageDir: path.join(tmp, 'shared-conversation'), atomicWriteFile, env: {}, macMail: mail });
+  const cache = path.join(tmp, 'shared-conversation', 'email', 'triage-cache.json');
+  const scoped = await store.readDigest({ accountId: homeId });
+  assert.deepEqual(scoped.items.map(item => item.accountId), [homeId]);
+  await assert.rejects(fs.access(cache), { code: 'ENOENT' });
+  const cached = { source: 'mac-mail', items: [{ accountId: homeId, threadId: 'mail-c200', snippet: 'Old mixed-account preview' }] };
+  await atomicWriteFile(cache, JSON.stringify(cached));
+  const digest = await store.readDigest({});
+  const personal = digest.items.find(item => item.accountId === homeId && item.threadId === 'mail-c200');
+  assert.match(personal.snippet, /Sunday/);
+  assert.equal(digest.counts.total, all.threads.length);
+  const snapshot = await fs.readFile(cache, 'utf8');
+  for (const method of ['readDigest', 'classifyEmails']) {
+    const selected = await store[method]({ accountId: homeId });
+    assert.deepEqual(selected.items.map(item => item.accountId), [homeId]);
+    assert.equal(selected.counts.total, 1);
+    const search = await store[method]({ accountId: workId, query: 'budget' });
+    assert.deepEqual(search.items.map(item => item.threadId), ['mail-c100']);
+    const other = await store[method]({ accountId: homeId, query: 'budget' });
+    assert.equal(other.counts.total, 0);
+    assert.equal((await store[method]({ query: 'budget' })).counts.total, 1);
+    assert.equal((await store[method]({ accountId: 'unknown' })).ok, false);
+  }
+  for (const accountId of ['', null, false]) {
+    assert.equal((await mail.listThreads({ accountId })).ok, false);
+    assert.equal(await mail.getThread({ accountId, threadId: 'mail-c100' }), null);
+    assert.equal((await store.readDigest({ accountId })).ok, false);
+  }
+  assert.equal(await fs.readFile(cache, 'utf8'), snapshot);
+  assert.equal((await store.readDigest({})).counts.total, all.threads.length);
+  assert.equal((await store.getThread({ threadId: 'mail-c200' })).ok, false);
+});
+
 await test('a Gmail account connected here still comes first', async () => {
   let asked = 0;
   const store = createGmailEmailStore({

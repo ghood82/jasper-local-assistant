@@ -47,10 +47,12 @@ cd ../jasper-local-assistant
 git -c user.email=131040578+ghood82@users.noreply.github.com commit -m "Sync Jasper source"
 ```
 
-The export leaves out `docs/dev/features/` and `progress.md`, then runs the
-secret scan and the private-marker scan (`scripts/private-release-markers.mjs`)
-on the result. It stages the files but never commits or pushes. Read the staged
-diff before committing, and push only with the owner's explicit approval.
+Use a clean clone whose fetch and push origin both point to the public repository.
+The exporter leaves out `docs/dev/features/` and `progress.md`. It runs the secret
+and private-marker scans on a temporary snapshot before updating the clone.
+A failed scan leaves the clone's files and staging area intact. A successful
+export stages the validated tree and preserves unrelated ignored files. Review
+the staged diff before committing, and push only with the owner's explicit approval.
 
 ## Pre-Public Commands
 

@@ -10,9 +10,11 @@
 //
 // It changes files in the clone only. It does not commit or push.
 
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { findPrivateMarkers } from './private-release-markers.mjs';
 
@@ -29,74 +31,149 @@ const RISKY_FILE_PATTERNS = [
   /(^|\/)(client_secret|credentials|token)[^/]*\.json$/i,
 ];
 
+const PUBLIC_ORIGIN = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ghood82\/jasper-local-assistant(?:\.git)?\/?$/i;
 const args = new Map(process.argv.slice(2).map(arg => {
   const [key, ...rest] = arg.split('=');
   return [key, rest.join('=')];
 }));
-const outDir = args.get('--out') ? path.resolve(args.get('--out')) : '';
-const ref = args.get('--ref') || 'HEAD';
 
-const fail = message => {
-  console.error(`public-mirror-export: ${message}`);
-  process.exit(1);
-};
-
-const git = (gitArgs, options = {}) => {
-  const result = spawnSync('git', gitArgs, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...options });
-  if (result.status !== 0) fail(`git ${gitArgs.join(' ')} failed: ${(result.stderr || '').trim()}`);
-  return result.stdout;
-};
-
-if (!outDir) fail('pass --out=/path/to/a/clone/of/the/public/repository');
-if (!fs.existsSync(path.join(outDir, '.git'))) fail(`${outDir} is not a git clone`);
-
-const realOut = fs.realpathSync(outDir);
-const realRoot = fs.realpathSync(projectRoot);
-if (realOut === realRoot || realOut.startsWith(realRoot + path.sep)) fail('--out must be a separate clone, not this repository');
-
-const outOrigin = spawnSync('git', ['-C', outDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout.trim();
-const ownOrigin = spawnSync('git', ['-C', projectRoot, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout.trim();
-if (outOrigin && ownOrigin && outOrigin === ownOrigin) fail('--out points at the same GitHub repository as this one');
-if (git(['-C', outDir, 'status', '--porcelain']).trim()) fail(`${outDir} has uncommitted changes; commit or discard them first`);
-
-const commit = git(['-C', projectRoot, 'rev-parse', '--verify', `${ref}^{commit}`]).trim();
-
-// Replace every tracked file in the clone with the exported tree.
-for (const file of git(['-C', outDir, 'ls-files', '-z']).split('\0').filter(Boolean)) {
-  fs.rmSync(path.join(outDir, file), { force: true });
-}
-const pathspecs = ['.', ...PUBLIC_MIRROR_EXCLUDES.map(entry => `:(exclude)${entry}`)];
-const archive = spawnSync('git', ['-C', projectRoot, 'archive', '--format=tar', commit, '--', ...pathspecs], { maxBuffer: 1024 * 1024 * 1024 });
-if (archive.status !== 0) fail(`git archive failed: ${String(archive.stderr || '').trim()}`);
-const extract = spawnSync('tar', ['-x', '-f', '-', '-C', outDir], { input: archive.stdout });
-if (extract.status !== 0) fail(`tar failed: ${String(extract.stderr || '').trim()}`);
-git(['-C', outDir, 'add', '-A']);
-
-// Check the exported files before anyone commits them.
-const exported = git(['-C', outDir, 'ls-files', '-z']).split('\0').filter(Boolean);
-const problems = [];
-for (const entry of PUBLIC_MIRROR_EXCLUDES) {
-  if (exported.some(file => file === entry || file.startsWith(`${entry}/`))) problems.push(`excluded path was exported: ${entry}`);
-}
-for (const file of exported) {
-  if (RISKY_FILE_PATTERNS.some(pattern => pattern.test(file))) problems.push(`risky file: ${file}`);
-  const fullPath = path.join(outDir, file);
-  const stat = fs.lstatSync(fullPath);
-  if (!stat.isFile() || stat.size > 8 * 1024 * 1024) continue;
-  const buffer = fs.readFileSync(fullPath);
-  if (buffer.subarray(0, 8192).includes(0)) continue;
-  for (const kind of findPrivateMarkers(buffer.toString('utf8'))) problems.push(`${kind}: ${file}`);
-}
-const secretScan = spawnSync(path.join(projectRoot, '.dev/bin/dev-secret-scan'), ['--all', '--repo', outDir], { encoding: 'utf8' });
-if (secretScan.status !== 0) problems.push(`secret scan failed:\n${(secretScan.stdout + secretScan.stderr).trim()}`);
-
-if (problems.length) {
-  console.error(problems.map(problem => `- ${problem}`).join('\n'));
-  fail(`${problems.length} problem(s) found; the clone at ${outDir} is staged but must not be committed`);
+function git(cwd, command, options) {
+  return execFileSync('git', ['-C', cwd, ...command], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options,
+  });
 }
 
-const summary = git(['-C', outDir, 'diff', '--cached', '--shortstat']).trim() || 'no changes';
-console.log(`Exported ${exported.length} files from ${commit.slice(0, 12)} into ${outDir}.`);
-console.log(`Left out: ${PUBLIC_MIRROR_EXCLUDES.join(', ')}.`);
-console.log(`Staged: ${summary}.`);
-console.log('Secret scan and private-marker scan passed. Nothing was committed or pushed.');
+function checkDestination(out, source) {
+  const root = fs.realpathSync(git(out, ['rev-parse', '--show-toplevel']).trim());
+  const sourceGit = fs.realpathSync(git(source, ['rev-parse', '--absolute-git-dir']).trim());
+  const commonGit = cwd => fs.realpathSync(git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim());
+  if (root !== out || out === source || out.startsWith(source + path.sep) ||
+      source.startsWith(out + path.sep) || commonGit(out) === commonGit(source) ||
+      out === sourceGit || out.startsWith(sourceGit + path.sep)) {
+    throw new Error('--out must be the root of a separate clone of the public repository');
+  }
+  for (const mode of [[], ['--push']]) {
+    const urls = git(out, ['remote', 'get-url', ...mode, '--all', 'origin']).trim().split('\n');
+    if (!urls.every(url => PUBLIC_ORIGIN.test(url))) {
+      throw new Error('The destination origin must identify github.com/ghood82/jasper-local-assistant for fetch and push');
+    }
+  }
+  if (git(out, ['ls-files', '-v', '-z']).split('\0').some(entry => /^[a-zS] /.test(entry))) {
+    throw new Error('The public clone must have a full index with no hidden tracked changes');
+  }
+  // Include untracked files even when the user's Git configuration hides them.
+  if (git(out, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all']).trim()) {
+    throw new Error('The public clone has uncommitted changes');
+  }
+}
+
+// Git may overwrite ignored data during a two-tree checkout. Check names in
+// both directions so file-to-directory transitions also preserve local data.
+function checkUntrackedPaths(out, files) {
+  const config = spawnSync('git', ['-C', out, 'config', '--bool', '--get', 'core.ignoreCase'], { encoding: 'utf8' });
+  if (config.status !== 0 && config.status !== 1) throw new Error('Could not read destination case-sensitivity setting');
+  const ignoreCase = config.stdout.trim() === 'true';
+  const key = name => ignoreCase ? name.normalize('NFC').toLowerCase() : name;
+  function ancestors(name) {
+    const parents = [];
+    for (let i = name.indexOf('/'); i >= 0; i = name.indexOf('/', i + 1)) parents.push(name.slice(0, i));
+    return parents;
+  }
+  const exported = new Set(files.map(key));
+  const directories = new Set([...exported].flatMap(ancestors));
+  const untracked = git(out, ['ls-files', '--others', '-z'], { maxBuffer: 64 * 1024 * 1024 });
+  for (const name of untracked.split('\0').filter(Boolean)) {
+    const local = key(name.replace(/\/$/, ''));
+    if (exported.has(local) || directories.has(local) || ancestors(local).some(parent => exported.has(parent))) {
+      throw new Error('A local untracked or ignored path overlaps the export; the destination was not updated.');
+    }
+  }
+}
+
+function validateSnapshot(snapshot) {
+  const format = git(snapshot, ['rev-parse', '--show-object-format']).trim();
+  const index = git(snapshot, ['ls-files', '--stage', '-z'], { maxBuffer: 64 * 1024 * 1024 });
+  const files = [];
+  for (const entry of index.split('\0').filter(Boolean)) {
+    const separator = entry.indexOf('\t');
+    const [, stagedBlob] = entry.slice(0, separator).split(' ');
+    const file = entry.slice(separator + 1);
+    files.push(file);
+    if (findPrivateMarkers(file).length) throw new Error('Private marker found in an exported filename');
+    if (PUBLIC_MIRROR_EXCLUDES.some(entry => file === entry || file.startsWith(entry + '/')) ||
+        RISKY_FILE_PATTERNS.some(pattern => pattern.test(file))) {
+      throw new Error('Disallowed export path: ' + file);
+    }
+    const full = path.join(snapshot, file);
+    const isLink = fs.lstatSync(full).isSymbolicLink();
+    const buffer = isLink ? fs.readlinkSync(full, { encoding: 'buffer' }) : fs.readFileSync(full);
+    // Global Git filters or line-ending settings can change a blob during add.
+    // Only transfer the bytes that were actually inspected.
+    const digest = createHash(format).update('blob ' + buffer.length + '\0').update(buffer).digest('hex');
+    if (digest !== stagedBlob) throw new Error('Staged bytes differ from the snapshot: ' + file);
+    if (isLink) {
+      const link = buffer.toString('utf8');
+      const target = fs.realpathSync(full);
+      const relative = path.relative(snapshot, target);
+      if (path.isAbsolute(link) || relative === '..' || relative.startsWith('..' + path.sep) ||
+          relative === '.git' || relative.startsWith('.git' + path.sep) || findPrivateMarkers(link).length) {
+        throw new Error('Unsafe link in the export: ' + file);
+      }
+      continue;
+    }
+    if (buffer.subarray(0, 8192).includes(0)) continue;
+    const kinds = findPrivateMarkers(buffer.toString('utf8'));
+    if (kinds.length) throw new Error(kinds.join(', ') + ': ' + file);
+  }
+  // The scanner prints matching source lines. Never forward its output to release logs.
+  const scan = spawnSync(path.join(projectRoot, '.dev/bin/dev-secret-scan'),
+    ['--all', '--repo', snapshot], { stdio: 'ignore' });
+  if (scan.status !== 0) throw new Error('Secret scan failed. The candidate was not staged in the public clone.');
+  return files;
+}
+
+function exportMirror() {
+  if (!args.get('--out')) throw new Error('Pass --out=/path/to/a/clone/of/the/public/repository');
+  const out = fs.realpathSync(path.resolve(args.get('--out')));
+  const source = fs.realpathSync(projectRoot);
+  checkDestination(out, source);
+  const commit = git(source, ['rev-parse', '--verify', '--end-of-options', (args.get('--ref') || 'HEAD') + '^{commit}']).trim();
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jasper-mirror-'));
+  try {
+    const snapshot = path.join(fs.realpathSync(scratch), 'snapshot');
+    const archive = path.join(scratch, 'source.tar');
+    fs.mkdirSync(snapshot);
+    const exclusions = PUBLIC_MIRROR_EXCLUDES.map(entry => ':(exclude)' + entry);
+    git(source, ['archive', '--format=tar', '--output=' + archive, commit, '--', '.', ...exclusions]);
+    execFileSync('tar', ['-xf', archive, '-C', snapshot]);
+    git(snapshot, ['init', '--quiet']);
+    git(snapshot, ['add', '--force', '--all', '--', '.']);
+    const files = validateSnapshot(snapshot);
+    const tree = git(snapshot, ['write-tree']).trim();
+    git(snapshot, ['update-ref', 'refs/jasper/snapshot', tree]);
+
+    // Transfer only the validated tree from a repository with no commits. Git's
+    // two-tree checkout updates the index and working tree together.
+    checkDestination(out, source);
+    checkUntrackedPaths(out, files);
+    const oldTree = git(out, ['write-tree']).trim();
+    git(out, ['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance',
+      '--no-recurse-submodules', snapshot, 'refs/jasper/snapshot']);
+    git(out, ['read-tree', '-m', '-u', oldTree, tree]);
+    const summary = git(out, ['diff', '--cached', '--shortstat']).trim() || 'no changes';
+    console.log('Exported ' + files.length + ' files from ' + commit.slice(0, 12) + ' into ' + out + '.');
+    console.log('Left out: ' + PUBLIC_MIRROR_EXCLUDES.join(', ') + '.');
+    console.log('Staged: ' + summary + '.');
+    console.log('Secret scan and private-marker scan passed. Nothing was committed or pushed.');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+try {
+  exportMirror();
+} catch (error) {
+  console.error('public-mirror-export: ' + error.message);
+  process.exitCode = 1;
+}

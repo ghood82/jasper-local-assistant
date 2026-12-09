@@ -344,6 +344,8 @@ async function seedLocalData() {
   const tombstonePath = path.join(indexDir, 'memory-records', 'deleted-memory.md');
   await writeText(snapshotPath, `---\njasperFrontmatterVersion: 2\nid: "memory-offboarding-smoke"\ntitle: "Offboarding recovery fixture"\ncontent: "${sentinels.memoryBody}"\nlayer: "record"\nrecoveryVersion: 2\n---\n${sentinels.memoryBody}\n`);
   await writeText(tombstonePath, '---\njasperFrontmatterVersion: 2\nid: "deleted-memory"\ntitle: "Deleted memory"\nstatus: "deleted"\nlayer: "record"\nrecoveryVersion: 2\n---\n');
+  const proactiveWatchPath = path.join(autonomyDir, 'proactive-watch.json');
+  await writeJson(proactiveWatchPath, { enabled: false, calendar: { snapshot: { 'fixture-event': {} } } });
   const runtimeLogPath = path.join(autonomyDir, 'logs', 'support-bundles', 'seed-log.json');
   const actionPolicyPath = path.join(autonomyDir, 'competitive-expansion', 'action-permissions.json');
   const generatedAppPath = path.join(generatedAppsDir, 'seed-app', 'index.html');
@@ -403,6 +405,7 @@ async function seedLocalData() {
       snapshotPath,
       tombstonePath,
       runtimeLogPath,
+      proactiveWatchPath,
       generatedAppPath,
       exportPath,
     ],

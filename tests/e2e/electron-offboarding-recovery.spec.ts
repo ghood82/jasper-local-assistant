@@ -79,6 +79,12 @@ test('real Electron opens restricted offboarding recovery and cancels without st
     const publicReady = await (await fetch(`${agentUrl}/ready`, { headers: { Origin: child.uiUrl } })).json();
     expect(publicReady).not.toHaveProperty('instanceId');
     await expect.poll(async () => JSON.parse(await readFile(path.join(root, 'logs/helper-readiness.json'), 'utf8'))).toBeNull();
+    const directStatus = await fetch(`${agentUrl}/action`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'security_status' }),
+    });
+    expect(directStatus.status).toBe(403);
+    expect((await directStatus.json()).status).toBe('client_key_required');
     const health = await (await fetch(`${agentUrl}/health`)).json();
     expect(health.recovery).toBe(true);
     expect(health.capabilities).toEqual(['local_data_inventory', 'cancel_local_data_deletion', 'security_status']);

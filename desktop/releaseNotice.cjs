@@ -38,9 +38,11 @@ function trustedReleaseUrl(value, repo) {
 function pickInstaller(release, repo, arch) {
   const installers = (Array.isArray(release.assets) ? release.assets : [])
     .filter(asset => /\.dmg$/i.test(asset?.name || '') && trustedReleaseUrl(asset.browser_download_url, repo));
-  const forArch = installers.filter(asset => asset.name.toLowerCase().includes(arch));
-  const chosen = forArch.length === 1 ? forArch[0] : installers.length === 1 ? installers[0] : null;
-  return chosen ? trustedReleaseUrl(chosen.browser_download_url, repo) : null;
+  for (const target of [arch, 'universal']) {
+    const matches = installers.filter(asset => asset.name.toLowerCase().split(/[^a-z0-9]+/).includes(target));
+    if (matches.length === 1) return trustedReleaseUrl(matches[0].browser_download_url, repo);
+  }
+  return null;
 }
 
 // Returns the newest published release that is newer than `currentVersion`,
@@ -90,18 +92,51 @@ class ReleaseNotice {
     return newestRelease(await response.json(), { currentVersion: this.currentVersion, repo: this.repo, arch: this.arch });
   }
 
+  // Resume from the persisted check time after a restart, then keep checking
+  // while Jasper stays open. Only one timeout is pending at a time.
+  startBackgroundChecks(timers = globalThis) {
+    let stopped = false;
+    let timer;
+    const schedule = delay => {
+      timer = timers.setTimeout(tick, delay);
+      timer.unref?.();
+    };
+    const tick = async () => {
+      const startedAt = this.now();
+      let delay = CHECK_INTERVAL_MS;
+      try {
+        await this.checkInBackground();
+        const state = await this.readState();
+        // An overdue timestamp from before this tick means persistence failed.
+        // Use the attempt time in that case so a disk error cannot cause a retry loop.
+        const savedAt = Number(state.lastCheck);
+        const checkedAt = savedAt > startedAt - CHECK_INTERVAL_MS ? savedAt : startedAt;
+        delay = Math.max(0, Math.min(CHECK_INTERVAL_MS, checkedAt + CHECK_INTERVAL_MS - this.now()));
+      } catch (error) {
+        this.log('Background update notice failed.', { message: error.message });
+      }
+      if (!stopped) schedule(delay);
+    };
+    schedule(20_000);
+    return () => {
+      stopped = true;
+      timers.clearTimeout(timer);
+    };
+  }
+
   // Background check: at most once a day, quiet when nothing is new or the
   // check fails. Shows the notice only for a version not yet announced today.
   async checkInBackground() {
     if (this.checking) return this.checking;
     this.checking = (async () => {
       const state = await this.readState();
-      if (Number(state.lastCheck) > this.now() - CHECK_INTERVAL_MS) return null;
+      const age = this.now() - Number(state.lastCheck);
+      if (age >= 0 && age < CHECK_INTERVAL_MS) return null;
       let release = null;
       try { release = await this.fetchNewest(); }
       catch (error) { this.log('Update check failed.', { message: error.message }); }
       await this.writeState({ ...state, lastCheck: this.now() });
-      if (release) await this.offer(release);
+      if (release && !this.app.isQuitting) await this.offer(release);
       return release;
     })().finally(() => { this.checking = null; });
     return this.checking;
@@ -133,16 +168,25 @@ class ReleaseNotice {
     this.dialogOpen = true;
     let response;
     try {
-      const steps = 'After it downloads, open it, then drag Jasper into Applications and choose Replace. Your settings and memory are kept.';
+      const steps = release.installer
+        ? 'After it downloads, open it, then drag Jasper into Applications and choose Replace. Your settings and memory are kept.'
+        : 'Open the release page to check which downloads are available for your Mac.';
       response = await this.dialog.showMessageBox({
         type: 'info', title: 'Jasper Updates', message: `Jasper ${release.version} is available`,
         detail: `You have ${this.currentVersion}.\n\n${release.notes ? `${release.notes}\n\n` : ''}${steps}`,
-        buttons: ['Download', 'Later'], defaultId: 0, cancelId: 1, noLink: true,
+        buttons: [release.installer ? 'Download' : 'View Release', 'Later'], defaultId: 0, cancelId: 1, noLink: true,
       });
     } finally { this.dialogOpen = false; }
     if (response?.response === 0) {
       const url = release.installer || release.page;
-      if (trustedReleaseUrl(url, this.repo)) await this.shell.openExternal(url);
+      if (trustedReleaseUrl(url, this.repo)) {
+        try {
+          await this.shell.openExternal(url);
+        } catch (error) {
+          this.log('Could not open the release in the browser.', { message: error.message });
+          await this.message('Jasper couldn’t open your browser', `Open this release page in your browser:\n${release.page}`, 'warning');
+        }
+      }
     }
     return release;
   }

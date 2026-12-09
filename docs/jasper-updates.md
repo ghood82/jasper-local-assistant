@@ -5,11 +5,13 @@
 Builds without an enabled signed feed (including the unsigned GitHub betas) use
 `desktop/releaseNotice.cjs` instead of the updater below. A packaged build
 checks `https://api.github.com/repos/ghood82/jasper-local-assistant/releases`
-at most once a day, 20 seconds after start-up, and whenever the tester chooses
+20 seconds after start-up if a check is due, once a day while Jasper stays open,
+and whenever the tester chooses
 **Check for Updates…**. If a published (non-draft) release has a newer
 SemVer tag such as `v0.1.0-beta.2`, Jasper shows its notes with **Download**
 and **Later**. **Download** opens that release's `.dmg` for the Mac's
-architecture (or the release page) in the browser. Jasper itself downloads and
+architecture in the browser. If no matching or universal installer is available,
+**View Release** opens the release page. Jasper itself downloads and
 installs nothing, and opens only links inside that repository's releases. A
 failed background check stays quiet. Development builds never check in the
 background. GitHub sees the request's IP address and the `Jasper-Update-Check`
@@ -24,7 +26,7 @@ Status: local engineering candidate for the free beta. Feed configuration remain
 
 ## User behavior
 
-Open **Jasper Alpha → Updates…** in the macOS application menu. Jasper checks only after **Check for Updates** is selected. A successful check displays plain release notes and offers **Download Update**. Reopen Updates during a request to cancel it or see download progress. Downloads do not install on ordinary quit or relaunch. **Install and Restart** is a separate action; finish conversations and jobs first. The dialog defaults to Later/Close.
+Open **Jasper Alpha → Check for Updates…** in the macOS application menu. Jasper checks only after **Check for Updates** is selected. A successful check displays plain release notes and offers **Download Update**. Reopen Updates during a request to cancel it or see download progress. Downloads do not install on ordinary quit or relaunch. **Install and Restart** is a separate action; finish conversations and jobs first. The dialog defaults to Later/Close.
 
 Before native installation Jasper checks the cached ZIP size/hash and the application’s release version, source identity, channel, signing identity configuration, architecture metadata and data contract. The owned local agent must report a clean exit after SIGTERM. An active Barehands evaluation helper blocks installation before any helper is stopped: evaluation is unavailable in packaged builds and has no graceful update/recovery contract. A signal-only exit is never accepted as a clean writer shutdown. Jasper never force-kills it for an update. macOS then checks the downloaded application signature through Squirrel; rejection is an error, not a successful install. If native verification fails or its handoff takes longer than three minutes, Jasper closes its proxy, revokes its restart callback, attempts to restore the current helper, and displays recovery guidance. Late native events cannot invoke Jasper’s restart callback after this failure. Another update attempt requires quitting and reopening Jasper. A helper recovery error also instructs the user to reopen the current version. Supervised retries resume even if immediate recovery fails; a still-stopping writer is never replaced before its actual exit. Recovery guidance is queued if another update dialog is already open and is shown after it closes, including Close/Escape.
 

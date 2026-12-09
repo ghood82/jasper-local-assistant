@@ -45,7 +45,7 @@ function harness(overrides = {}) {
       }
       log.push({ url: String(url), signal: options.signal, headers: options.headers, body: options.body });
       if (String(url).endsWith('/token')) { await settings.beforeToken(options); return response(settings.token); }
-      if (!String(url).endsWith('/profile')) { await settings.beforeData(String(url), options); return response(settings.data(String(url))); }
+      if (!String(url).endsWith('/profile')) { await settings.beforeData(String(url), options); return response(settings.data(String(url), options)); }
       await settings.beforeProfile(options);
       return { ...response({ emailAddress: settings.profileEmail ? settings.profileEmail() : settings.email }), ok: settings.profileOk, status: settings.profileOk ? 200 : 503 };
     },
@@ -457,6 +457,57 @@ try {
     for (const method of ['getThread', 'draftReply']) { assert.equal((await h.store[method]({ threadId: 'thread-a' })).ok, false); assert.equal(h.log.length, 0); }
     await h.store.disconnectAccount({ accountId: 'account-a' }); h.log.length = 0;
     for (const method of ['getThread', 'draftReply']) { assert.equal((await h.store[method]({ accountId: 'account-a', threadId: 'thread-a' })).ok, false); assert.equal(h.log.length, 0); }
+  });
+  await test('Gmail digests scope live reads, counts, searches and the shared inbox cache', async () => {
+    const accounts = ['account-a', 'account-b'].map(accountId => ({
+      accountId, emailAddress: `${accountId}@example.invalid`, accessToken: accountId, scopes,
+    }));
+    const h = harness({ env: { JASPER_GMAIL_ACCOUNTS_JSON: JSON.stringify(accounts) } });
+    h.settings.data = (url, options) => {
+      const account = options.headers.Authorization.split(' ')[1];
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/threads')) {
+        const query = searchParams.get('q');
+        const ids = query === 'subject:special' ? ['special'] : ['one', 'two'];
+        return { threads: ids.slice(0, Number(searchParams.get('maxResults'))).map(id => ({ id: `${account}-${id}` })) };
+      }
+      return { id: pathname.split('/').at(-1), messages: [] };
+    };
+    const ids = result => result.items.map(item => item.threadId).sort();
+    const both = ['account-a-one', 'account-a-two', 'account-b-one', 'account-b-two'];
+    const cache = path.join(h.dir, 'email/triage-cache.json');
+    for (const method of ['readDigest', 'classifyEmails']) {
+      h.log.length = 0;
+      assert.deepEqual(ids(await h.store[method]({ accountId: 'account-b' })), ['account-b-one', 'account-b-two']);
+      assert.ok(h.log.length > 0 && h.log.every(entry => entry.headers.Authorization === 'Bearer account-b'));
+    }
+    await assert.rejects(fs.access(cache), { code: 'ENOENT' });
+    const firstDraft = await h.store.draftReply({ accountId: 'account-b', threadId: 'account-b-one' });
+    assert.equal(firstDraft.ok, true);
+    const onePerAccount = await h.store.readDigest({ limit: 1 });
+    assert.equal(onePerAccount.counts.total, 2);
+    const full = await h.store.readDigest();
+    assert.deepEqual(ids(full), both);
+    assert.equal(full.items.find(item => item.threadId === 'account-b-one').draftReply, firstDraft.draftReply);
+    const snapshot = await fs.readFile(cache, 'utf8');
+    for (const method of ['readDigest', 'classifyEmails']) {
+      const result = await h.store[method]({ accountId: ' account-a ', query: 'subject:special' });
+      assert.deepEqual(ids(result), ['account-a-special']);
+      assert.equal(result.counts.total, 1);
+      assert.deepEqual(ids(await h.store[method]({ query: 'subject:special' })), ['account-a-special', 'account-b-special']);
+      h.log.length = 0;
+      for (const accountId of ['', null, false, 'missing']) {
+        assert.equal((await h.store[method]({ accountId })).ok, false);
+      }
+      assert.equal(h.log.length, 0);
+    }
+    h.log.length = 0;
+    await h.store.readDigest({ lookbackDays: 2 });
+    assert.ok(h.log.some(entry => new URL(entry.url).searchParams.get('q') === 'in:inbox newer_than:2d'));
+    assert.equal(await fs.readFile(cache, 'utf8'), snapshot);
+    h.log.length = 0;
+    assert.deepEqual(ids(await h.store.readDigest()), both);
+    assert.equal(h.log.length, 0, 'the original full-inbox result is still reusable');
   });
   await test('legacy digest filters disconnected account records before returning cached content', async () => {
     const h = harness(); await connect(h, 'account-b'); h.log.length = 0;

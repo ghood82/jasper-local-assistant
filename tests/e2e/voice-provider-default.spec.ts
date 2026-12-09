@@ -37,6 +37,32 @@ for (const stored of [null, 'gemini-live', 'openai-realtime', 'invalid-provider'
   });
 }
 
+test('settings restored after startup close setup and switch the voice in the current window', async ({ page }) => {
+  const origin = new URL(String(test.info().project.use.baseURL)).origin;
+  let available = false;
+  await page.addInitScript(() => {
+    (window as any).jasperDesktop = { dashboardAuthority: async () => 'synthetic-test-dashboard' };
+  });
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    if (url.hostname === '127.0.0.1' && url.pathname === '/ui-settings' && available) {
+      return route.fulfill({ json: {
+        ok: true,
+        values: { 'jasper-first-run-setup-v1': 'complete', 'jasper-voice-provider-mode': 'openai-realtime' },
+      } });
+    }
+    return route.abort();
+  });
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog');
+  await expect(wizard).toBeVisible();
+  available = true;
+  await expect(wizard).toBeHidden({ timeout: 12000 });
+  await expect(page.locator('p[aria-live="polite"]').filter({ hasText: 'OpenAI Realtime' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('complete');
+});
+
 test('first-run Google choice uses the configured Gemini default', async ({ page }) => {
   const fixtureOrigin = new URL(String(test.info().project.use.baseURL)).origin;
   let saved = false;

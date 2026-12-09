@@ -1,4 +1,5 @@
-import { persistOrbMode, readInitialOrbMode } from './utils/orbModePreference';
+import { useRestoredUiSetting } from './hooks/useRestoredUiSetting';
+import { ORB_MODE_STORAGE_KEY, persistOrbMode, readInitialOrbMode } from './utils/orbModePreference';
 import { applyUserAddress, readUserAddress } from './utils/personalSettings';
 import { readInitialVoiceProvider, resolveGoogleSetupVoiceProvider, VOICE_PROVIDER_STORAGE_KEY } from './utils/voiceProviderPreference';
 import { buildGeminiLiveModelUnavailableMessage, getGeminiLiveModelUnavailableNotice, isGeminiLiveModelUnavailableNotice, isGeminiVoiceProvider } from './utils/geminiLiveErrors.js';
@@ -50,11 +51,11 @@ import { useMorningBriefing } from './hooks/useMorningBriefing';
 import { useMorningIntroAudio } from './hooks/useMorningIntroAudio';
 import { useWakeSessionState } from './hooks/useWakeSessionState';
 import { useStreamCohost } from './hooks/useStreamCohost';
-import { readStreamCohostEnabled } from './utils/streamCohostClient';
+import { STREAM_COHOST_FLAG_KEY, readStreamCohostEnabled } from './utils/streamCohostClient';
 import { createGeminiLiveAnswerAdapter } from './services/streamAnswerSpeakers/geminiLive';
 import { createOpenAIRealtimeAnswerAdapter } from './services/streamAnswerSpeakers/openaiRealtime';
 import { executeWebSearch, executeImageGeneration, executeOpenAIImageGeneration, getWeatherSearchLocation, isWeatherSearchQuery, saveFileToSystem } from './utils/toolLogic';
-import { IMAGE_CONFIRMATION_REPLY, IMAGE_PREFERENCES_EVENT, getImageProvider, getImageSize, setImageSize as saveImageSizePreference, usesOpenAIForImages, type ImageSize } from './utils/imagePreferences';
+import { IMAGE_CONFIRMATION_REPLY, IMAGE_PREFERENCES_EVENT, IMAGE_SIZE_KEY, getImageProvider, getImageSize, setImageSize as saveImageSizePreference, usesOpenAIForImages, type ImageSize } from './utils/imagePreferences';
 import { LOCAL_AGENT_URL, executeComputerAction, executeLocalAgentAction } from './utils/computerAgent';
 import type { TerminalApprovalMode } from './utils/computerAgent';
 import { executeMacControl } from './utils/macControl';
@@ -927,14 +928,14 @@ export default function App() {
   const [openAIModelFallback, setOpenAIModelFallback] = useState<OpenAIModelFallbackInfo | null>(null);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [appTheme, setAppTheme] = useState<'default' | 'critical' | 'minimal'>('default');
-  const [selectedGeminiVoice, setSelectedGeminiVoice] = useState<string>(() =>
+  const [selectedGeminiVoice, setSelectedGeminiVoice] = useRestoredUiSetting<string>(GEMINI_VOICE_STORAGE_KEY, () =>
     readStoredVoice(
       GEMINI_VOICE_STORAGE_KEY,
       GEMINI_LIVE_VOICE_OPTIONS.map(option => option.value),
       DEFAULT_VOICE,
     )
   );
-  const [selectedOpenAIRealtimeVoice, setSelectedOpenAIRealtimeVoice] = useState<string>(() =>
+  const [selectedOpenAIRealtimeVoice, setSelectedOpenAIRealtimeVoice] = useRestoredUiSetting<string>(OPENAI_REALTIME_VOICE_STORAGE_KEY, () =>
     readStoredVoice(
       OPENAI_REALTIME_VOICE_STORAGE_KEY,
       OPENAI_REALTIME_VOICE_OPTIONS.map(option => option.value),
@@ -962,11 +963,11 @@ export default function App() {
       if (processingDepthRef.current === 0) setIsProcessing(false);
   };
   const [isThinking, setIsThinking] = useState(false);
-  const [isSimpleOrbMode, setIsSimpleOrbMode] = useState(() => readInitialOrbMode());
+  const [isSimpleOrbMode, setIsSimpleOrbMode] = useRestoredUiSetting(ORB_MODE_STORAGE_KEY, () => readInitialOrbMode());
   const [dashboardView, setDashboardView] = useState<DashboardViewId>('overview');
   const dashboardViewRef = useRef<DashboardViewId>('overview');
-  const [firstRunSetupStatus, setFirstRunSetupStatus] = useState<'new' | 'dismissed' | 'complete'>(() => readFirstRunSetupStatus());
-  const [isFirstRunSetupOpen, setIsFirstRunSetupOpen] = useState(() => readFirstRunSetupStatus() === 'new');
+  const [firstRunSetupStatus, setFirstRunSetupStatus] = useRestoredUiSetting<'new' | 'dismissed' | 'complete'>(FIRST_RUN_SETUP_STORAGE_KEY, () => readFirstRunSetupStatus());
+  const [isFirstRunSetupOpen, setIsFirstRunSetupOpen] = useRestoredUiSetting(FIRST_RUN_SETUP_STORAGE_KEY, () => readFirstRunSetupStatus() === 'new');
   // Jasper's voice level lives outside App state: it changes every frame, and
   // only the views that animate with it subscribe (see LiveVoiceLevel below).
   const setAudioLevel = setLiveVoiceLevel;
@@ -985,7 +986,7 @@ export default function App() {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [isSchedulePanelMinimized, setIsSchedulePanelMinimized] = useState(false);
   const [isTaskMatrixMinimized, setIsTaskMatrixMinimized] = useState(false);
-  const [imageSize, setImageSize] = useState<ImageSize>(() => getImageSize());
+  const [imageSize, setImageSize] = useRestoredUiSetting<ImageSize>(IMAGE_SIZE_KEY, () => getImageSize());
   const changeImageSize = useCallback((size: ImageSize) => {
     setImageSize(size);
     saveImageSizePreference(size);
@@ -996,7 +997,7 @@ export default function App() {
     return () => window.removeEventListener(IMAGE_PREFERENCES_EVENT, syncImageSize);
   }, []);
   const [isMorningResetting, setIsMorningResetting] = useState(false);
-  const [aiRuntimeMode, setAiRuntimeMode] = useState<AiRuntimeMode>(() => {
+  const [aiRuntimeMode, setAiRuntimeMode] = useRestoredUiSetting<AiRuntimeMode>(AI_RUNTIME_MODE_STORAGE_KEY, () => {
     try {
       const stored = window.localStorage.getItem(AI_RUNTIME_MODE_STORAGE_KEY);
       if (stored === 'openai' || stored === 'google') return stored;
@@ -1005,8 +1006,8 @@ export default function App() {
     }
     return IS_OPENAI_CONTEST_BUILD ? 'openai' : 'google';
   });
-  const [voiceProviderMode, setVoiceProviderMode] = useState<VoiceProviderMode>(() => readInitialVoiceProvider(DEFAULT_VOICE_PROVIDER));
-  const [terminalApprovalMode, setTerminalApprovalMode] = useState<TerminalApprovalMode>(() => {
+  const [voiceProviderMode, setVoiceProviderMode] = useRestoredUiSetting<VoiceProviderMode>(VOICE_PROVIDER_STORAGE_KEY, () => readInitialVoiceProvider(DEFAULT_VOICE_PROVIDER));
+  const [terminalApprovalMode, setTerminalApprovalMode] = useRestoredUiSetting<TerminalApprovalMode>(TERMINAL_APPROVAL_MODE_STORAGE_KEY, () => {
     try {
       const stored = window.localStorage.getItem(TERMINAL_APPROVAL_MODE_STORAGE_KEY);
       if (stored === 'always_ask' || stored === 'read_only_auto' || stored === 'project_safe_auto') return stored;
@@ -1048,7 +1049,7 @@ export default function App() {
   // Accessible live captions: a visual transcript of the spoken conversation so the
   // voice-first experience also works for deaf/hard-of-hearing and quiet-space users.
   const { captions: liveCaptions, append: appendLiveCaption, stop: stopLiveCaptions } = useLiveCaptions(isSimpleOrbMode && connectionState === ConnectionState.CONNECTED);
-  const [captionsEnabled, setCaptionsEnabled] = useState<boolean>(() => {
+  const [captionsEnabled, setCaptionsEnabled] = useRestoredUiSetting<boolean>('jasper.captionsEnabled', () => {
     // The transcript panel is opt-in: hidden until the user turns it on.
     try { return localStorage.getItem('jasper.captionsEnabled') === 'true'; } catch { return false; }
   });
@@ -4336,7 +4337,7 @@ export default function App() {
       serviceRef,
   });
 
-  const [streamCohostEnabled] = useState(readStreamCohostEnabled);
+  const [streamCohostEnabled] = useRestoredUiSetting(STREAM_COHOST_FLAG_KEY, readStreamCohostEnabled);
   const hostSpeakingRef = useRef(false);
   const streamCohost = useStreamCohost({
       enabled: streamCohostEnabled,

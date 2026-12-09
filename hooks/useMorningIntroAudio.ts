@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { readOptionalMorningAudioBuffer } from '../utils/morningBriefing.js';
 
 type LogFunction = (msg: string, source: 'SYSTEM' | 'JARVIS' | 'USER') => void;
 const DUCK_RAMP_SECONDS = 0.9;
@@ -118,11 +119,7 @@ export function useMorningIntroAudio({
     if (!src) return null;
     if (!audioBufferPromiseRef.current) {
       audioBufferPromiseRef.current = fetch(src)
-        .then(response => {
-          if (response.status === 404) return null;
-          if (!response.ok) throw new Error(`Morning intro audio request failed (${response.status}).`);
-          return response.arrayBuffer();
-        })
+        .then(response => readOptionalMorningAudioBuffer(response))
         .then(buffer => buffer ? context.decodeAudioData(buffer.slice(0)) : null)
         .catch(error => {
           audioBufferPromiseRef.current = null;

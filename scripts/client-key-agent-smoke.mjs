@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { openSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clientKeyFor } from '../server/security/dashboardAuthority.mjs';
+import { clientKeyFor, DASHBOARD_CAPABILITY_FD_ENV, readDashboardCapabilityFromLauncher } from '../server/security/dashboardAuthority.mjs';
 
 // Starts the real local agent the way a launcher does (key on an inherited
 // pipe) and the way a bare `node server/localAgent.mjs` does (no key).
@@ -48,6 +49,13 @@ async function startAgent({ launcherKey }) {
   };
   return { url, post, stop };
 }
+
+// Invalid launcher handoffs must abort before the helper opens its port.
+for (const descriptor of ['', '0', '1', '2', 'not-a-descriptor']) {
+  assert.throws(() => readDashboardCapabilityFromLauncher({ [DASHBOARD_CAPABILITY_FD_ENV]: descriptor }), /Invalid dashboard key descriptor/);
+}
+const emptyPipe = openSync(os.devNull, 'r');
+assert.throws(() => readDashboardCapabilityFromLauncher({ [DASHBOARD_CAPABILITY_FD_ENV]: String(emptyPipe) }), /Could not read the dashboard key/);
 
 const ORIGIN = { Origin: 'http://127.0.0.1:3001' };
 const launcherKey = randomBytes(32).toString('base64url');
