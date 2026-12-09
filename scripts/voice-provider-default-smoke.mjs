@@ -4,7 +4,7 @@ import { readInitialVoiceProvider, resolveDefaultVoiceProvider, resolveGoogleSet
 for (const value of [undefined, null, '', 'not-a-provider']) {
   assert.equal(resolveDefaultVoiceProvider(value), 'gemini-live-31');
 }
-for (const value of ['gemini-live', 'gemini-live-31', 'gemini-live-35-elevenlabs', 'openai-realtime', 'openai-realtime-elevenlabs']) {
+for (const value of ['gemini-live', 'gemini-live-31', 'gemini-live-35-elevenlabs', 'openai-realtime', 'openai-realtime-elevenlabs', 'cli-voice']) {
   assert.equal(resolveDefaultVoiceProvider(value), value, 'Valid deployment overrides remain supported');
   assert.equal(readInitialVoiceProvider('gemini-live-31', () => value), value, 'Saved choices survive a default change');
 }

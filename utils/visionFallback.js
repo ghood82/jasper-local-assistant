@@ -72,8 +72,10 @@ export const describeGeminiVisionFailure = (kind) => FAILURE_LABELS[kind] || 'Ge
 
 const PROVIDER_LABELS = {
   openai: 'OpenAI',
+  'chatgpt-subscription': 'your ChatGPT subscription',
   anthropic: 'Anthropic',
   'claude-subscription': 'your Claude subscription',
+  'gemini-subscription': 'your Google Gemini subscription',
   gemini: 'Gemini',
   google: 'Gemini',
   openrouter: 'OpenRouter',

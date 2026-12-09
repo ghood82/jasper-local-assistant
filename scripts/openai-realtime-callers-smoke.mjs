@@ -512,3 +512,109 @@ function visitReturns(node) {
 }
 visitReturns(app.body); assert.equal(branches, 2);
 console.log('R2 actual App callers passed: owned cancellation/ref swaps, teardown races/logs, CONNECTING provider switch, Call Assist errors and all-shell notice wiring.');
+
+// A CLI preset and a working Google voice key can coexist. The call transcript
+// must use the explicit calls route even in that configuration.
+{
+  const calls = [];
+  const transcript = 'Synthetic caller transcript';
+  const ctx = {
+    callAssistTranscriptRef: { current: transcript }, callAssistDraftReplyRef: { current: '' },
+    callAssistActiveRef: { current: false }, voiceProviderRef: { current: 'gemini-live' }, isOpenAIToolMode: false,
+    setCallAssistDraftReply() {}, setCallAssistMode() {}, setCallAssistError(message) { assert.equal(message, ''); },
+    addLog() {}, resolveGoogleApiKey: async () => assert.fail('No Google key needed for the selected route'),
+    generateGeminiCallReply: async () => assert.fail('Do not send a routed transcript to Gemini'),
+    executeLocalAgentAction: async (action, args) => {
+      calls.push(action);
+      if (action === 'model_routes_status') return { components: [{ id: 'calls', route: { provider: 'claude-subscription' } }] };
+      assert.equal(args.routeOnly, true);
+      assert.equal(args.transcript, transcript);
+      return { reply: 'Fixture response' };
+    },
+  };
+  await load('suggestCallAssistReply', ctx)();
+  assert.deepEqual(calls, ['model_routes_status', 'openai_call_reply']);
+  assert.equal(ctx.callAssistDraftReplyRef.current, 'Fixture response');
+}
+
+// Exercise the recorder's real start → transcript → stop → save path. No microphone,
+// provider account, disk storage, or network access is used by this fixture.
+{
+  const hookCode = ts.transpileModule(await fs.readFile('hooks/useMeetingRecorder.ts', 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const transcript = 'Synthetic project meeting transcript.';
+  const meetings = route => ({ components: [{ id: 'meetings', route }] });
+  const routed = meetings({ provider: 'chatgpt-subscription' });
+  const defaults = meetings(null);
+  const runMeeting = async ({ statuses, key = '', helper = 'ok' }) => {
+    const calls = [];
+    const hooks = {};
+    const googleReply = 'CLEAN_TRANSCRIPT: Cleaned fixture. SUMMARY: Google summary. ACTION_ITEMS_JSON: []';
+    const modules = {
+      react: { useState: value => [value, noop], useRef: ref, useEffect: noop, useCallback: fn => fn },
+      '../constants': { IS_OPENAI_CONTEST_BUILD: false },
+      '../services/lazyOpenAIRealtimeService': {},
+      '../utils/transcriptFilters': { filterTranscriptLines: lines => lines },
+      '@google/genai': { GoogleGenAI: class {
+        models = { generateContent: async () => { calls.push('gemini'); return { text: googleReply }; } };
+      } },
+    };
+    vm.runInNewContext(hookCode, {
+      exports: hooks, require: name => { assert.ok(Object.hasOwn(modules, name)); return modules[name]; },
+      process: { env: { API_KEY: key } }, Blob, Error,
+      FileReader: class { readAsDataURL() { this.result = ''; this.onloadend(); } },
+      MediaRecorder: class { start() {} stop() { this.onstop(); } },
+      navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } },
+      window: { setInterval: () => 1, clearInterval: noop, setTimeout: noop },
+    });
+    let saved;
+    const recorder = hooks.useMeetingRecorder({
+      addLog: noop, setVisualData: noop, refreshTasks: async () => {}, serviceRef: ref(null),
+      isWakeListening: () => false, isActiveSessionConnected: () => true,
+      disconnectActiveSession: async () => {}, startWakeListener: noop,
+      executeLocalAgentAction: async (action, args) => {
+        calls.push(action);
+        if (action === 'model_routes_status') return statuses.shift();
+        if (action === 'openai_meeting_summary') {
+          assert.equal(args.transcript, transcript);
+          calls.push(args.routeOnly === true ? 'selected' : 'default');
+          if (helper === 'timeout') throw Object.assign(new Error('Fixture timeout.'), { timeoutMs: 5000 });
+          if (helper === 'missing') throw new Error('OpenAI is not set up.');
+          return { transcript, summary: 'Helper summary.', actionItems: [] };
+        }
+        if (action === 'get_provider_client_config') return { apiKey: 'fixture-only' };
+        if (action === 'save_meeting') { saved = args; return {}; }
+        assert.fail(`Unexpected recorder action: ${action}`);
+      },
+    });
+    await recorder.start('Fixture meeting', { silentMode: true });
+    assert.equal(recorder.handleConversationMessage('user', transcript), true);
+    await recorder.stop();
+    assert.equal(saved.rawTranscript, transcript);
+    return { calls, saved };
+  };
+  for (const key of ['', 'fixture-build-key']) {
+    const success = await runMeeting({ statuses: [routed], key });
+    assert.deepEqual(success.calls, ['model_routes_status', 'openai_meeting_summary', 'selected', 'save_meeting']);
+    assert.equal(success.saved.summary, 'Helper summary.');
+    const failed = await runMeeting({ statuses: [routed], key, helper: 'timeout' });
+    assert.deepEqual(failed.calls, success.calls);
+    assert.equal(failed.saved.transcript, transcript);
+    assert.match(failed.saved.summary, /summary was unavailable/);
+  }
+  const unknown = await runMeeting({ statuses: [{}], key: 'fixture-build-key' });
+  assert.deepEqual(unknown.calls, ['model_routes_status', 'save_meeting']);
+  assert.equal(unknown.saved.transcript, transcript);
+  const defaultTimeout = await runMeeting({ statuses: [defaults], helper: 'timeout' });
+  assert.deepEqual(defaultTimeout.calls, ['model_routes_status', 'openai_meeting_summary', 'default', 'save_meeting']);
+  const changed = await runMeeting({ statuses: [defaults, routed], helper: 'missing' });
+  assert.deepEqual(changed.calls, ['model_routes_status', 'openai_meeting_summary', 'default', 'model_routes_status', 'save_meeting']);
+  const builtIn = await runMeeting({ statuses: [defaults], key: 'fixture-build-key' });
+  assert.deepEqual(builtIn.calls, ['model_routes_status', 'gemini', 'save_meeting']);
+  assert.equal(builtIn.saved.summary, 'Google summary.');
+  const storedKey = await runMeeting({ statuses: [defaults, defaults], helper: 'missing' });
+  assert.deepEqual(storedKey.calls, ['model_routes_status', 'openai_meeting_summary', 'default', 'model_routes_status',
+    'get_provider_client_config', 'gemini', 'save_meeting']);
+  console.log('Meeting recorder route precedence, local transcript retention, and default providers passed.');
+}

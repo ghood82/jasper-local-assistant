@@ -122,7 +122,7 @@ import { awaitDeletionCancellation } from './offboardingRecovery.mjs';
 import { redact } from './security/logRedact.mjs';
 import { shellMinimalEnv, viteClientEnv, withEnvKeys } from './security/subprocessEnv.mjs';
 import { buildProviderAccessRegistry } from './providerAccessRegistry.mjs';
-import { createLocalAccountAuthMonitor } from './localAccountAuth.mjs';
+import { createLocalAccountAuthMonitor, LOCAL_CLI_ACCOUNT_IDS, requirePlanLogin } from './localAccountAuth.mjs';
 import { createWorkflowJobStore } from './workflows/workflowJobs.mjs';
 import {
   composeMorningBriefingText,
@@ -130,6 +130,7 @@ import {
 } from '../utils/morningBriefing.js';
 import { getHudHeadlines } from './hudHeadlines.mjs';
 import { buildWebSearchRequest, isUnsupportedReasoningError, normalizeWebSearchQuery, readWebSearchResponse } from './openAIWebSearch.mjs';
+import { searchCliReferences } from './cliReferenceSearch.mjs';
 import { runClaudeWebSearch } from './claudeWebSearch.mjs';
 import { normalizeVisionImages } from '../utils/visionFallback.js';
 import releaseIdentity from '../desktop/releaseIdentity.cjs';
@@ -2601,6 +2602,17 @@ async function loadProviderCredentialsIntoEnv() {
   }
 }
 
+async function routedBrainStatus(accessRegistry) {
+  const route = await modelRouter.routeFor('brain');
+  const account = accessRegistry.providers.find(item => item.routerProviderId === route?.provider && item.category === 'local-account-provider');
+  return {
+    configured: Boolean(account?.configured && !route?.needsSetup),
+    provider: account ? route.provider : '',
+    model: account ? route.model : '',
+    label: account?.label || '',
+  };
+}
+
 async function providerCredentialsStatus() {
   const store = providerCredentialStoreInfo();
   const settings = await readProviderSettingsFile();
@@ -2640,6 +2652,7 @@ async function providerCredentialsStatus() {
     commandExists,
     localAccountStatuses: await localAccountAuthMonitor.status(),
   });
+  const routedBrain = await routedBrainStatus(accessRegistry);
   return {
     ok: true,
     message: 'Provider credential status loaded.',
@@ -2647,6 +2660,7 @@ async function providerCredentialsStatus() {
     store,
     providers,
     accessRegistry,
+    routedBrain,
   };
 }
 
@@ -11435,6 +11449,8 @@ async function openAIWebSearch(args = {}) {
   const query = normalizeWebSearchQuery(args.query);
   if (!query) return { ok: false, message: 'Search query is required.' };
 
+  if (!openAIApiKey()) return searchCliReferences(query, modelRouter, fetch);
+
   const model = currentOpenAITextModel();
   const ask = options => openAIJson('responses', buildWebSearchRequest(query, model, options));
   let response;
@@ -11463,11 +11479,10 @@ async function claudeWebSearch(args = {}) {
   const query = normalizeWebSearchQuery(args.query);
   if (!query) return { ok: false, message: 'Search query is required.' };
 
-  const { text, sources, model } = await runClaudeWebSearch({
-    query,
-    command: process.env.JASPER_CLAUDE_CLI || 'claude',
-    env: claudeCliEnv(),
-  });
+  const command = process.env.JASPER_CLAUDE_CLI || 'claude';
+  const env = claudeCliEnv();
+  await requirePlanLogin('claude', command, env, execFileAsync);
+  const { text, sources, model } = await runClaudeWebSearch({ query, command, env, spawnImpl: spawn });
   return {
     ok: true,
     message: 'Web search complete.',
@@ -11497,6 +11512,7 @@ ACTION_ITEMS_JSON:
 Transcript:
 ${transcript}`;
   const routedMeeting = await modelRouter.completeIfRouted('meetings', { prompt: meetingPrompt });
+  if (args.routeOnly && !routedMeeting) throw new Error('The meeting route changed. Your transcript has been kept locally.');
   const meetingModel = routedMeeting ? routedMeeting.route.model : currentOpenAITextModel();
   const text = routedMeeting
     ? routedMeeting.text
@@ -11532,6 +11548,7 @@ async function openAICallReply(args = {}) {
 	Recent call transcript:
 	${transcript}`;
   const routedCall = await modelRouter.completeIfRouted('calls', { prompt: callPrompt, maxTokens: 400 });
+  if (args.routeOnly && !routedCall) throw new Error('The call reply route changed. Choose your model again before sending the transcript.');
   const callModel = routedCall ? routedCall.route.model : currentOpenAITextModel();
   const callText = routedCall
     ? routedCall.text
@@ -11596,7 +11613,52 @@ async function saveMorningBriefingRecord(record) {
 
 async function generateMorningBriefing(record) {
   const apiKey = geminiApiKey();
-  if (!apiKey) throw new Error('Gemini is not set up. Open Settings > Model access and save your Gemini key locally.');
+  if (!apiKey) {
+    const fallbackRoute = await modelRouter.firstCliRouteFor(['brain', 'workBrain']);
+    if (!fallbackRoute) {
+      throw new Error('Connect a CLI login or save a Gemini key in Settings > AI & keys to generate the Morning Briefing.');
+    }
+    const feed = await getHudHeadlines({ topic: 'ai', limit: 5, fetchImpl: fetch });
+    const rawStories = Array.isArray(feed?.stories) ? feed.stories.slice(0, 5) : [];
+    if (!rawStories.length) {
+      throw new Error('Could not fetch today’s AI news headlines for the Morning Briefing.');
+    }
+    const headlineList = rawStories
+      .map((item, idx) => `${idx + 1}. ${item.title} (${item.source || 'AI news'})${item.summary ? ` — ${item.summary}` : ''}`)
+      .join('\n');
+    const cliPrompt = `Summarize these ${rawStories.length} AI news stories from the available feeds for ${record.dateKey}.
+Do not start with "Good morning" or any greeting. Keep briefingText to one concise spoken sentence naming or grouping the supplied headlines, and write briefingJoke as one short cheeky sentence specifically about those exact headlines.
+
+Stories:
+${headlineList}
+
+End with this exact JSON block:
+___JSON_START___
+{
+  "briefingText": "...",
+  "briefingJoke": "...",
+  "stories": [
+    { "title": "...", "summary": "...", "whyItMatters": "..." }
+  ]
+}
+___JSON_END___`;
+    const fullText = await modelRouter.completeWithRoute(fallbackRoute, { prompt: cliPrompt, maxTokens: 1400 });
+    const parsed = extractMarkedJson(fullText);
+    const stories = (Array.isArray(parsed?.stories) && parsed.stories.length ? parsed.stories : rawStories)
+      .slice(0, 5)
+      .map((story, idx) => ({
+        title: String(story?.title || rawStories[idx]?.title || 'Untitled AI story').trim(),
+        summary: String(story?.summary || rawStories[idx]?.summary || '').trim(),
+        whyItMatters: String(story?.whyItMatters || '').trim(),
+      }));
+    const briefingText = composeMorningBriefingText(
+      parsed?.briefingText || fullText.replace(/___JSON_START___[\s\S]*/g, '').trim(),
+      stories,
+      parsed?.briefingJoke,
+    );
+    const sources = rawStories.filter(item => item.url).map(item => ({ title: item.title, url: item.url }));
+    return finishMorningBriefing(record, briefingText, stories, sources);
+  }
 
   const ai = new GoogleGenAI({ apiKey, httpOptions: { fetch } });
   const prompt = `
@@ -11663,12 +11725,16 @@ ___JSON_END___
     parsed?.briefingJoke
   );
 
+  return finishMorningBriefing(record, briefingText, stories, interactionSources(interaction));
+}
+
+async function finishMorningBriefing(record, briefingText, stories, sources) {
   record.status = 'ready';
   record.completedAt = new Date().toISOString();
   record.formatVersion = MORNING_BRIEFING_FORMAT_VERSION;
   record.briefingText = briefingText;
   record.stories = stories;
-  record.sources = interactionSources(interaction);
+  record.sources = sources;
   record.error = '';
   await saveMorningBriefingRecord(record);
   try {
@@ -11705,7 +11771,9 @@ function startMorningBriefingJob(record) {
 
 async function prepareMorningBriefing(args = {}) {
   return withIndexTransaction('morningBriefings', async () => {
-    if (!geminiApiKey()) return geminiSetupNeededResult();
+    if (!geminiApiKey() && !(await modelRouter.firstCliRouteFor(['brain', 'workBrain']))) {
+      return geminiSetupNeededResult();
+    }
 
     const timezone = String(args.timezone || DEFAULT_TIMEZONE);
     const dateKey = String(args.dateKey || getLocalDateKey(timezone));
@@ -12354,6 +12422,9 @@ async function runtimeStatus() {
         openaiConfigured: Boolean(providerById.get('openai')?.configured),
         geminiConfigured: Boolean(providerById.get('gemini')?.configured),
         elevenLabsConfigured: Boolean(providerById.get('elevenlabs')?.configured),
+        cliBrainConfigured: Boolean(providerStatus.routedBrain?.configured),
+        cliBrainProvider: providerStatus.routedBrain?.provider || '',
+        cliBrainLabel: providerStatus.routedBrain?.label || '',
       },
       security: localAgentSecurity.status(),
       orchestration,
@@ -13086,9 +13157,14 @@ const modelRouter = createModelRouter({
   fetchImpl: fetch,
   readRoutes: async () => {
     try {
-      return JSON.parse(await fs.readFile(MODEL_ROUTES_FILE, 'utf8'))?.routes || {};
-    } catch {
-      return {};
+      const saved = JSON.parse(await fs.readFile(MODEL_ROUTES_FILE, 'utf8'));
+      if (!saved?.routes || typeof saved.routes !== 'object' || Array.isArray(saved.routes)) {
+        throw new Error('Invalid saved routes.');
+      }
+      return saved.routes;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return {};
+      throw new Error('Jasper could not read the saved AI model choices. Check the model-routes.json file before trying again.');
     }
   },
   writeRoutes: async (routes) => {
@@ -13096,7 +13172,9 @@ const modelRouter = createModelRouter({
     await atomicWriteFile(MODEL_ROUTES_FILE, `${JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), routes }, null, 2)}\n`);
   },
   getApiKey: async (providerId) => envValueForProvider(providerDefinition(providerId)),
-  // Apply the kill switch to Claude subscription calls.
+  // Apply the kill switch to CLI metadata and inference processes.
+  runCliMetadata: execFileAsync,
+  readCliAccounts: () => localAccountAuthMonitor.status(),
   spawnImpl: spawn,
 });
 
@@ -13272,8 +13350,13 @@ async function dispatchAction(action, args = {}) {
       return { ok: true, message: 'Mac commands Jasper can run.', platform: process.platform, commands: listMacCommands() };
     case 'model_routes_status':
       return modelRouter.status();
-    case 'save_model_routes':
+    case 'save_model_routes': {
+      const account = args.allComponents === true && LOCAL_CLI_ACCOUNT_IDS[args.route?.provider];
+      if (account && !(await localAccountAuthMonitor.status())[account]?.signedIn) {
+        throw new Error('Check CLI login in Model Access and confirm the account before applying this preset.');
+      }
       return modelRouter.save(args);
+    }
     case 'test_model_route':
       return modelRouter.test(args);
     case 'ai_complete':

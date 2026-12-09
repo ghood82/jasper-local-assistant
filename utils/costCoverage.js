@@ -1,8 +1,8 @@
 /**
  * Who pays for each part of Jasper.
  *
- * Some parts run on a plan the user already has (the Claude or ChatGPT
- * sign-in on this Mac), so more use adds nothing to the bill. Others go
+ * Some parts run on a plan the user already has (a signed-in CLI
+ * account on this Mac) and follow its usage limits. Others go
  * through a saved API key and are charged per use. The cost calculator uses
  * this to price only the second kind.
  *
@@ -53,9 +53,11 @@ export const COMPONENT_DEFAULTS = {
 /** How a provider in Settings > AI Models is paid for. Every provider the helper offers needs a line here. */
 export const PROVIDER_PAID_BY = {
   openai: 'key',
+  'chatgpt-subscription': 'plan',
   anthropic: 'key',
   'claude-subscription': 'plan',
   gemini: 'key',
+  'gemini-subscription': 'plan',
   openrouter: 'key',
   groq: 'key',
   ollama: 'free',
@@ -66,6 +68,8 @@ export const PROVIDER_PAID_BY = {
 /** What a plan-paid provider is called on the Costs page. */
 const PLAN_NAMES = {
   'claude-subscription': 'Your Claude plan',
+  'chatgpt-subscription': 'Your ChatGPT plan',
+  'gemini-subscription': 'Your eligible Gemini Code Assist account',
 };
 
 const list = value => (Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []);
@@ -107,6 +111,8 @@ export function describeCostCoverage(setup = {}) {
 
   const hasKey = id => keyProviders.some(provider => provider.id === id && provider.configured === true)
     || modelProviders.some(provider => provider.keyProvider === id && provider.configured === true);
+  const cliReference = list(setup.components).find(component => component.id === 'brain')?.route;
+  const referencePlan = !cliReference?.needsSetup && PLAN_NAMES[cliReference?.provider];
   const installed = id => accounts.some(account => account.id === id && account.installed === true);
   const keyed = id => (hasKey(id)
     ? { paidBy: 'key', via: KEY_NAMES[id] }
@@ -115,11 +121,16 @@ export function describeCostCoverage(setup = {}) {
   /** @type {CostCoverageRow[]} */
   const rows = [];
 
-  // Live voice. Only a few services stream speech, and each needs its key.
+  // Live voice. Cloud speech streaming needs a key; Mac voice uses local speech + your chosen brain.
   if (voiceProvider) {
-    const google = voiceProvider.startsWith('gemini-live');
-    rows.push({ id: 'talk', label: 'Talking with Jasper', kind: 'voice', ...keyed(google ? 'gemini' : 'openai') });
-    if (voiceProvider.endsWith('-elevenlabs')) rows.push({ id: 'speech', label: "Jasper's speaking voice", kind: 'voice', ...keyed('elevenlabs') });
+    if (voiceProvider === 'cli-voice') {
+      rows.push({ id: 'talk', label: 'Mac speech input and playback', kind: 'voice', paidBy: 'free', via: 'No Jasper voice API key',
+        note: 'Mac Voice uses system audio. Spoken questions use the model chosen for Quick answers, with its own usage limits or key charges.' });
+    } else {
+      const google = voiceProvider.startsWith('gemini-live');
+      rows.push({ id: 'talk', label: 'Talking with Jasper', kind: 'voice', ...keyed(google ? 'gemini' : 'openai') });
+      if (voiceProvider.endsWith('-elevenlabs')) rows.push({ id: 'speech', label: "Jasper's speaking voice", kind: 'voice', ...keyed('elevenlabs') });
+    }
   }
 
   // The parts in Settings > AI Models.
@@ -128,8 +139,8 @@ export function describeCostCoverage(setup = {}) {
     if (!id) continue;
     const base = { id, label: text(component.label) || id, kind: /** @type {CostKind} */ ('text') };
     const route = component.route && typeof component.route === 'object' ? component.route : null;
-    if (route?.provider === 'chatgpt-subscription') {
-      rows.push({ ...base, paidBy: 'off', via: 'Choose another provider in AI Models' });
+    if (route?.needsSetup) {
+      rows.push({ ...base, paidBy: 'off', via: 'Select this login again in AI Models' });
       continue;
     }
     if (route?.provider) {
@@ -153,13 +164,14 @@ export function describeCostCoverage(setup = {}) {
   }
 
   // Web search: a saved Google key answers first; with none, the Claude
-  // sign-in on this Mac does, and a saved OpenAI key is the backup.
+  // sign-in on this Mac does. A saved OpenAI key or a CLI-backed reference lookup is the backup.
   const search = { id: 'search', label: 'Web search', kind: /** @type {CostKind} */ ('text') };
   if (hasKey('gemini')) rows.push({ ...search, ...keyed('gemini') });
   else if (installed('claude-code')) {
-    rows.push({ ...search, paidBy: 'plan', via: 'Your Claude plan', ...(hasKey('openai') ? { note: 'If the Claude sign-in stops working, search uses your OpenAI key instead.' } : {}) });
+    rows.push({ ...search, paidBy: 'plan', via: 'Your Claude plan', ...(hasKey('openai') ? { note: 'If the Claude sign-in stops working, search uses your OpenAI key instead.' } : referencePlan ? { note: `English Wikipedia reference lookup is available through ${referencePlan} if Claude search fails.` } : {}) });
   } else if (hasKey('openai')) rows.push({ ...search, ...keyed('openai') });
-  else rows.push({ ...search, paidBy: 'off', via: 'Needs a Claude sign-in or a key' });
+  else if (referencePlan) rows.push({ ...search, paidBy: 'plan', via: referencePlan, note: 'Reference search sends the question to English Wikipedia and summarizes matching articles with your chosen CLI login. Coverage is limited to encyclopedia articles.' });
+  else rows.push({ ...search, paidBy: 'off', via: 'Needs a signed-in search provider or a selected CLI login' });
 
   const imageKey = setup.imageProvider === 'openai' ? 'openai' : setup.imageProvider === 'gemini' ? 'gemini' : toolKey;
   rows.push({ id: 'images', label: 'Making pictures', kind: 'images', ...keyed(imageKey) });

@@ -6,6 +6,7 @@ const labels: Record<string, string> = {
   'gemini-live-35-elevenlabs': 'Gemini 3.5 + ElevenLabs',
   'openai-realtime': 'OpenAI Realtime',
   'openai-realtime-elevenlabs': 'OpenAI + ElevenLabs',
+  'cli-voice': 'Mac Voice + CLI',
 };
 const configuredDefault = (page: Page) => page.evaluate(async () => {
   // Use the actual Vite build configuration, including any local override.
@@ -13,7 +14,7 @@ const configuredDefault = (page: Page) => page.evaluate(async () => {
   return (await import(modulePath)).DEFAULT_VOICE_PROVIDER as string;
 });
 
-for (const stored of [null, 'gemini-live', 'openai-realtime', 'invalid-provider'] as const) {
+for (const stored of [null, 'gemini-live', 'openai-realtime', 'cli-voice', 'invalid-provider'] as const) {
   test(`voice default preserves profile ${stored ?? 'new'}`, async ({ page }) => {
     const fixtureOrigin = new URL(String(test.info().project.use.baseURL)).origin;
     await page.route('**/*', route => new URL(route.request().url()).origin === fixtureOrigin ? route.continue() : route.abort());

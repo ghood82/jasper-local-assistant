@@ -7,13 +7,13 @@ const API_KEY_PROVIDER_ROUTES = {
     label: 'OpenAI',
     helper: 'OpenAI Realtime voice, images, meeting summaries, and specialist tools.',
     apiKeyLabel: 'OpenAI API key',
-    accountNote: 'OpenAI account sign-in is listed as a planned route, but it is not used for API-backed Jasper features in this alpha.',
+    accountNote: 'OpenAI browser-account sign-in is not used; use your local Codex CLI login or an OpenAI API key.',
   },
   gemini: {
     label: 'Gemini',
     helper: 'Google Live voice, Gemini reasoning, vision, and call reply drafting.',
     apiKeyLabel: 'Gemini API key',
-    accountNote: 'Gemini account sign-in is not used for API-backed Jasper features in this alpha.',
+    accountNote: 'Google browser-account sign-in is not scraped; use your local Gemini CLI login or a Gemini API key.',
   },
   elevenlabs: {
     label: 'ElevenLabs',
@@ -28,17 +28,34 @@ const LOCAL_ACCOUNT_PROVIDER_ROUTES = [
     id: 'codex-cli',
     label: 'Codex CLI',
     command: 'codex',
-    helper: 'Uses the user-signed-in local Codex CLI for code-project workflows when available.',
+    routerProviderId: 'chatgpt-subscription',
+    helper: 'Uses your signed-in OpenAI Codex CLI for Jasper quick answers, vision, summaries, memory, Work Brain, Mac voice, and code projects.',
     actionLabel: 'Use local Codex session',
-    setupNote: 'Install and sign in to Codex CLI outside Jasper, then rerun provider status.',
+    installAction: 'Install Codex CLI 0.174.0, then run `codex login` with your ChatGPT plan.',
+    signInAction: 'Codex CLI is installed. Run `codex login` and then choose Check CLI login in Model Access.',
+    unavailableAction: 'Codex CLI is installed, but sign-in is not checked or the check is unavailable. Run `codex login status` or `codex login`, then choose Check CLI login.',
   },
   {
     id: 'claude-code',
     label: 'Claude Code',
     command: 'claude',
-    helper: 'Uses the user-signed-in local Claude Code CLI for code-project review or repair workflows when available.',
+    routerProviderId: 'claude-subscription',
+    helper: 'Uses your signed-in Claude Code CLI for Jasper quick answers, vision, summaries, memory, Work Brain, Mac voice, and code review/repair.',
     actionLabel: 'Use local Claude session',
-    setupNote: 'Install and sign in to Claude Code outside Jasper, then rerun provider status.',
+    installAction: 'Install Claude Code, then run `claude auth login`.',
+    signInAction: 'Claude Code is installed. Run `claude auth login` and then choose Check CLI login in Model Access.',
+    unavailableAction: 'Claude Code is installed, but sign-in is not checked or the check is unavailable. Run `claude auth status` or `claude auth login`, then choose Check CLI login.',
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini CLI (Code Assist)',
+    command: 'gemini',
+    routerProviderId: 'gemini-subscription',
+    helper: 'Uses an eligible Google Code Assist Standard or Enterprise login in Gemini CLI for Jasper quick answers, vision, summaries, memory, Work Brain, and Mac voice.',
+    actionLabel: 'Use local Gemini session',
+    installAction: 'Install a supported Gemini CLI (`npm i -g @google/gemini-cli@0.72.1`) and sign in with an eligible Code Assist Standard or Enterprise account.',
+    signInAction: 'Gemini CLI is installed. Run `gemini` in Terminal to sign in with Google, then choose Check CLI login.',
+    unavailableAction: 'Gemini CLI is installed, but sign-in is not checked yet. Run `gemini` to confirm your Google login, then choose Check CLI login.',
   },
 ];
 
@@ -69,7 +86,7 @@ function apiKeyProviderRecord(providerId, definition, provider = {}) {
       supported: false,
       configured: false,
       status: 'not-supported-yet',
-      userAction: 'Use API-key setup for this provider in the alpha.',
+      userAction: 'Use a local CLI login or API-key setup for this provider.',
       policyNote: `${definition.accountNote} ${MODEL_PROVIDER_POLICY_NOTE}`,
     },
   ];
@@ -85,8 +102,8 @@ function apiKeyProviderRecord(providerId, definition, provider = {}) {
         supported: false,
         configured: false,
         status: 'not-supported-yet',
-        userAction: 'Use API-key setup for OpenAI model access in this alpha.',
-        policyNote: `${OAUTH_DEVICE_SETUP_NOTE} This is different from reusing a local Codex CLI session for code workflows.`,
+        userAction: 'Use your Codex CLI login or an OpenAI API key in this alpha.',
+        policyNote: `${OAUTH_DEVICE_SETUP_NOTE} Reusing your local Codex CLI session is already supported.`,
       },
       {
         id: 'openai:compatible-api',
@@ -124,20 +141,12 @@ async function localAccountProviderRecord(definition, { commandExists, localAcco
   const signedIn = Boolean(rawStatus.signedIn || rawStatus.authenticated || rawStatus.ready);
   const statusUnavailable = Boolean(rawStatus.statusUnavailable || rawStatus.statusChecked === false);
   const configured = commandAvailable && signedIn;
-  const installAction = definition.command === 'codex'
-    ? 'Install Codex CLI, then run `codex login`.'
-    : 'Install Claude Code, then run `claude auth login`.';
-  const signInAction = definition.command === 'codex'
-    ? 'Codex CLI is installed. Run `codex login` and then choose Check CLI login in Model Access.'
-    : 'Claude Code is installed. Run `claude auth login` and then choose Check CLI login in Model Access.';
-  const unavailableAction = definition.command === 'codex'
-    ? 'Codex CLI is installed, but sign-in is not checked or the check is unavailable. Run `codex login status` or `codex login`, then choose Check CLI login.'
-    : 'Claude Code is installed, but sign-in is not checked or the check is unavailable. Run `claude auth status` or `claude auth login`, then choose Check CLI login.';
 
   return {
     id: definition.id,
     label: definition.label,
     category: 'local-account-provider',
+    routerProviderId: definition.routerProviderId,
     helper: definition.helper,
     configured,
     installed: commandAvailable,
@@ -155,13 +164,13 @@ async function localAccountProviderRecord(definition, { commandExists, localAcco
         signedIn,
         status: configured ? 'available' : 'needs-setup',
         userAction: configured
-          ? 'Signed-in local CLI detected. Jasper can route code-project, review, and repair workflows through this provider when that workflow is selected.'
+          ? 'Local login detected. Jasper can use this route for answers, vision, and summaries.'
           : commandAvailable
             ? statusUnavailable
-              ? unavailableAction
-              : signInAction
-            : installAction,
-        policyNote: `${definition.label} uses the provider-supported local CLI/session for coding workflows only. It does not replace the required Jasper model API key. ${MODEL_PROVIDER_POLICY_NOTE}`,
+              ? definition.unavailableAction
+              : definition.signInAction
+            : definition.installAction,
+        policyNote: `${definition.label} uses your signed-in local CLI session in a tool-free mode for Jasper features. Cloud Realtime/Live streaming voice and picture making still require an OpenAI or Gemini API key. ${MODEL_PROVIDER_POLICY_NOTE}`,
       },
       {
         id: `${definition.id}:api-key`,
@@ -172,7 +181,7 @@ async function localAccountProviderRecord(definition, { commandExists, localAcco
         configured: false,
         status: 'not-supported-yet',
         userAction: 'Use the provider-supported local CLI/session route for this provider.',
-        policyNote: `${definition.label} API-key setup is not exposed in Jasper alpha.`,
+        policyNote: `${definition.label} uses its own CLI sign-in rather than a separate Jasper key.`,
       },
     ],
   };

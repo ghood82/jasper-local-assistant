@@ -38,6 +38,27 @@ if (typeof process.title === 'string') {
   process.title = APP_NAME;
 }
 
+const macSpeech = require('./nativeMacSpeech.cjs').createMacSpeech({ directory: path.join(__dirname, 'native') });
+const packagedMacVoice = process.platform === 'darwin' && app.isPackaged && !process.env.JASPER_UI_DEV_URL;
+function assertSpeechDashboard(event) {
+  assertTrustedRenderer(event);
+  if (!packagedMacVoice) throw new Error('Native Mac Voice requires the packaged dashboard.');
+}
+ipcMain.handle('jasper-mac-voice-enable', event => {
+  assertSpeechDashboard(event);
+  macSpeech.enable();
+  return true;
+});
+ipcMain.handle('jasper-mac-voice-start', (event, id) => {
+  assertSpeechDashboard(event);
+  const frame = event.senderFrame;
+  macSpeech.start(id, data => { if (!frame.isDestroyed()) frame.send('jasper-mac-voice-event', data); });
+});
+ipcMain.handle('jasper-mac-voice-stop', (event, id) => {
+  assertSpeechDashboard(event);
+  macSpeech.stop(id);
+});
+
 function assertTrustedRenderer(event) {
   if (!trustedFrame(event, mainWindow, activeUiUrl)) throw new Error('Untrusted desktop frame');
 }
@@ -1455,6 +1476,7 @@ async function createWindow(uiUrl) {
     fullscreenable: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: packagedMacVoice ? ['--jasper-native-mac-voice'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -1466,6 +1488,11 @@ async function createWindow(uiUrl) {
     mainWindow.setAlwaysOnTop(true, 'floating');
   }
 
+  mainWindow.on('closed', () => macSpeech.reset());
+  mainWindow.webContents.on('render-process-gone', () => macSpeech.reset());
+  mainWindow.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) macSpeech.reset();
+  });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!sameOrigin(url, uiUrl)) event.preventDefault();
   });
@@ -1687,6 +1714,7 @@ async function start() {
 
 async function stopAll() {
   app.isQuitting = true;
+  try { macSpeech.reset(); } catch (error) { log('Could not stop Mac Voice: ' + error.message); }
   try { desktopUpdates?.cancel(); } catch { /* Updater cleanup must not prevent helper shutdown. */ }
   if (agentRestartTimer) { clearInterval(agentRestartTimer); agentRestartTimer = null; }
   try {

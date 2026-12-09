@@ -1,6 +1,6 @@
 import { normalizeNativeVersions } from './native-release-version.mjs';
 import { assertBarehandsPackagingAllowed } from './barehands-package-policy.mjs';
-import { buildNativeHostApproval } from './build-native-host-approval.mjs';
+import { buildNativeHostApproval, buildNativeMacSpeech } from './build-native-host-approval.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -114,6 +114,7 @@ await run(packagerBin, [
   `--out=${releaseRoot}`,
   '--overwrite',
   '--asar=false',
+  `--extend-info=${path.join(projectRoot, 'build/mac-usage.plist')}`,
   '--prune=true',
   '--executable-name=Jasper Alpha',
   `--app-version=${packageJson.version || '0.0.0'}`,
@@ -158,6 +159,7 @@ await run(packagerBin, [
 ]);
 
 await buildNativeHostApproval({ output: path.join(packagedAppRoot, 'desktop/native/jasper-host-approval'), arch });
+await buildNativeMacSpeech({ output: path.join(packagedAppRoot, 'desktop/native/jasper-mac-speech'), arch });
 await fs.copyFile(path.join(projectRoot, 'desktop', 'app-update.yml'), path.join(path.dirname(packagedAppRoot), 'app-update.yml'));
 await assertHelpAssets(packagedAppRoot);
 await normalizeNativeVersions(appPath, packageJson.version);

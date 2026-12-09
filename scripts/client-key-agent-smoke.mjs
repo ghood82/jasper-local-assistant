@@ -11,11 +11,24 @@ import { clientKeyFor, DASHBOARD_CAPABILITY_FD_ENV, readDashboardCapabilityFromL
 // pipe) and the way a bare `node server/localAgent.mjs` does (no key).
 async function startAgent({ launcherKey }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-client-key-'));
+  // Keep all login probes in this fixture independent of the developer's installed accounts.
+  const bin = path.join(root, 'bin');
+  await fs.mkdir(bin);
+  const claudeFixture = [
+    '#!/bin/sh',
+    'case "$*" in',
+    `  *'auth status'*) echo '{"loggedIn":true,"authMethod":"claude.ai"}' ;;`,
+    `  *) cat >/dev/null; echo '{"type":"result","result":"Fixture answer"}' ;;`,
+    'esac',
+  ].join('\n');
+  for (const tool of ['codex', 'gemini', 'claude']) {
+    await fs.writeFile(path.join(bin, tool), tool === 'claude' ? claudeFixture : '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  }
   const child = spawn(process.execPath, ['server/localAgent.mjs'], {
     cwd: process.cwd(),
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
-      PATH: process.env.PATH, HOME: root, NODE_ENV: 'test',
+      PATH: bin + path.delimiter + process.env.PATH, HOME: root, NODE_ENV: 'test',
       JASPER_SKIP_LOCAL_ENV: '1', JASPER_PROVIDER_CREDENTIAL_STORE: 'file', JASPER_AGENT_PORT: '0', JASPER_HOME_INTERCOM_PORT: '0',
       JASPER_APP_CONFIG_DIR: path.join(root, 'config'), JASPER_RUNTIME_ROOT: path.join(root, 'runtime'),
       JASPER_MEMORY_ROOT: path.join(root, 'vault'), JASPER_OBSIDIAN_VAULT: path.join(root, 'vault'),
@@ -47,7 +60,7 @@ async function startAgent({ launcherKey }) {
     await new Promise(resolve => child.once('exit', resolve));
     await fs.rm(root, { recursive: true, force: true });
   };
-  return { url, post, stop };
+  return { url, post, stop, routesPath: path.join(root, 'runtime/.jasper-autonomy/model-routes.json') };
 }
 
 // Invalid launcher handoffs must abort before the helper opens its port.
@@ -97,6 +110,38 @@ try {
   assert.equal(probe.status, 'model_route_change_requires_dashboard');
   const routes = await launched.post('model_routes_status', { ...ORIGIN, 'X-Jasper-Client': clientKey });
   assert.equal(routes.components.find(component => component.id === 'meetings').route, null);
+
+  // Follow the dashboard's real consent, save, status and first question path.
+  const dashboard = { ...ORIGIN, 'X-Jasper-Dashboard': launcherKey };
+  const preset = { allComponents: true, route: { provider: 'claude-subscription' } };
+  assert.equal((await launched.post('save_model_routes', dashboard, preset)).ok, false);
+  const consent = async payload => {
+    const response = await fetch(launched.url + '/setup/cli-consent', {
+      method: 'POST', headers: { ...dashboard, 'Content-Type': 'application/json', 'X-Jasper-Setup-Consent': 'dashboard' },
+      body: JSON.stringify(payload),
+    });
+    return response.json();
+  };
+  const prepared = await consent({ operation: 'prepare' });
+  assert(prepared.token, JSON.stringify(prepared));
+  assert.equal((await consent({ operation: 'commit', token: prepared.token })).ok, true);
+  const saved = await launched.post('save_model_routes', dashboard, preset);
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  assert.equal(saved.components.filter(item => item.route?.provider === 'claude-subscription').length, 7);
+  const access = await launched.post('provider_credentials_status', dashboard);
+  assert.equal(access.routedBrain.configured, true);
+  const reply = await launched.post('ai_complete', dashboard, { component: 'brain', prompt: 'Hello from the fixture.' });
+  assert.equal(reply.text, 'Fixture answer', JSON.stringify(reply));
+
+  // Unreadable settings cannot authorize sending prompts to a built-in provider.
+  for (const damaged of ['{bad', JSON.stringify({ version: 1, routes: [] })]) {
+    await fs.writeFile(launched.routesPath, damaged);
+    for (const action of ['model_routes_status', 'ai_complete']) {
+      const refused = await launched.post(action, dashboard, { component: 'brain', prompt: 'Fixture' });
+      assert.equal(refused.ok, false, JSON.stringify(refused));
+      assert.match(refused.message, /could not read the saved AI model choices/);
+    }
+  }
 
   // The browser preflight lets the window send the header.
   const preflight = await fetch(`${launched.url}/action`, { method: 'OPTIONS', headers: { ...ORIGIN, 'Access-Control-Request-Headers': 'x-jasper-client' } });

@@ -740,6 +740,31 @@ test.describe('provider fallback and unavailable camera', () => {
 });
 
 test.describe('uploaded image analysis', () => {
+  for (const succeeds of [true, false]) {
+    test(`explicit CLI vision route ${succeeds ? 'answers' : 'fails'} without a saved Google key being billed`, async ({ page }) => {
+      const harness = await openJasper(page, {
+        agent: action => {
+          if (action === 'model_routes_status') return { ok: true, components: [{ id: 'vision', route: { provider: 'chatgpt-subscription' } }] };
+          if (action === 'ai_complete') return succeeds
+            ? { ok: true, text: 'A small green square.', provider: 'chatgpt-subscription', model: 'fixture' }
+            : { ok: false, message: 'Fixture CLI login expired.' };
+          return { ok: true };
+        },
+      });
+      await openSettingsSection(page, 'Vision');
+      const panel = page.getByRole('region', { name: 'Analyze an image' });
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      await panel.getByLabel('Image file').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
+      await panel.getByRole('button', { name: 'Analyze selected image' }).click();
+      await expect(panel.getByRole(succeeds ? 'status' : 'alert')).toContainText(succeeds ? 'A small green square.' : 'Fixture CLI login expired.');
+      expect(actionsNamed(harness, 'ai_complete').map(call => call.args)).toEqual([{
+        component: 'vision', prompt: 'Describe this image.', images: [{ data: image.toString('base64'), mimeType: 'image/png' }],
+      }]);
+      expect(harness.visionRequests).toHaveLength(0);
+      expect(actionsNamed(harness, 'openai_vision')).toHaveLength(0);
+    });
+  }
+
   test('the selected OpenAI runtime analyses an upload through the local agent without sending it to Gemini', async ({ page }) => {
     const harness = await openJasper(page, {
       vision: () => geminiText('Wrong provider.'),

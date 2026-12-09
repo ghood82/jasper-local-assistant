@@ -82,7 +82,7 @@ try {
   for (const stubborn of [false, true]) {
     const agent = await child(stubborn), board = await child(stubborn);
     const events = [], emitter = new EventEmitter();
-    const context = vm.createContext({ app: {}, agentRestartTimer: null, clearInterval, setTimeout, clearTimeout,
+    const context = vm.createContext({ app: {}, macSpeech: { reset() {} }, agentRestartTimer: null, clearInterval, setTimeout, clearTimeout,
       shutdownBudget: () => ({ supervisorMs: 2000 }), barehandsStarting: null,
       ownsLocalAgent: true, localAgent: agent, barehandsHelper: board,
       barehandsRenderWindow: { isDestroyed: () => false, destroy: () => events.push('window destroyed') },
@@ -112,7 +112,7 @@ try {
     let release, created, board;
     const gate = new Promise(resolve => { release = resolve; });
     const observedChild = new Promise(resolve => { created = resolve; });
-    const context = vm.createContext({ path, URL, app: { getPath: () => '/synthetic-profile' },
+    const context = vm.createContext({ path, URL, macSpeech: { reset() {} }, app: { getPath: () => '/synthetic-profile' },
       barehandsEvaluation: true, activeUiUrl: 'http://127.0.0.1:1', barehandsStarting: null,
       barehandsHelper: null, barehandsRuntime: null, barehandsRenderWindow: null,
       agentRestartTimer: null, ownsLocalAgent: false, localAgent: null, staticServer: null, agentLogFd: null,
@@ -144,7 +144,7 @@ try {
   }
   // Unsettled startup is bounded and reports an unconfirmed stop, never success.
   {
-    const context = vm.createContext({ app: {}, agentRestartTimer: null, clearInterval, setTimeout, clearTimeout,
+    const context = vm.createContext({ app: {}, macSpeech: { reset() {} }, agentRestartTimer: null, clearInterval, setTimeout, clearTimeout,
       shutdownBudget: () => ({ supervisorMs: 10 }), barehandsStarting: new Promise(() => {}),
       ownsLocalAgent: false, localAgent: null, barehandsHelper: null, barehandsRenderWindow: null,
       staticServer: null, agentLogFd: null, stopOwnedStartupHelper });

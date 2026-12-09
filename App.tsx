@@ -1,3 +1,4 @@
+import { enableNativeVoiceFromClick } from './services/nativeMacRecognition';
 import { useRestoredUiSetting } from './hooks/useRestoredUiSetting';
 import { ORB_MODE_STORAGE_KEY, persistOrbMode, readInitialOrbMode } from './utils/orbModePreference';
 import { applyUserAddress, readUserAddress } from './utils/personalSettings';
@@ -16,6 +17,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 // @google/genai and jarvisService are loaded on demand (dynamic import) so the
 // Gemini SDK stays out of the main bundle until a Gemini feature is used.
 import { LazyJarvisService } from './services/lazyJarvisService';
+import type { VoiceAccess } from './utils/setupCliConsent';
+import { LazyLocalCliVoiceService } from './services/lazyLocalCliVoiceService';
 import { LazyOpenAIRealtimeService } from './services/lazyOpenAIRealtimeService';
 import type { JarvisOrbActivity } from './components/JarvisOrb';
 import { AgentOpsWidget, CalendarWidget, CallAssistWidget, EmailPriorityWidget, MeetingRecorderWidget, TasksWidget, VisionWidget } from './components/Widgets';
@@ -212,7 +215,9 @@ const geminiLiveModelForProvider = (provider: VoiceProviderMode) => (
     : GEMINI_LIVE_25_MODEL
 );
 const voiceProviderDisplayLabel = (provider: VoiceProviderMode) => (
-  provider === 'openai-realtime'
+  provider === 'cli-voice'
+    ? 'Mac Voice + CLI'
+    : provider === 'openai-realtime'
     ? 'OpenAI Realtime'
     : provider === 'openai-realtime-elevenlabs'
       ? 'OpenAI + ElevenLabs'
@@ -1017,6 +1022,7 @@ export default function App() {
     return 'always_ask';
   });
   const isOpenAIToolMode = aiRuntimeMode === 'openai';
+  const isCliVoiceMode = voiceProviderMode === 'cli-voice';
   const isOpenAIVoiceMode = voiceProviderMode === 'openai-realtime';
   const isOpenAIElevenLabsVoiceMode = voiceProviderMode === 'openai-realtime-elevenlabs';
   const isGeminiLive25VoiceMode = voiceProviderMode === 'gemini-live';
@@ -1163,6 +1169,7 @@ export default function App() {
   const connectionStateRef = useRef<ConnectionState>(ConnectionState.DISCONNECTED);
   const aiRuntimeModeRef = useRef<AiRuntimeMode>(aiRuntimeMode);
   const voiceProviderRef = useRef<VoiceProviderMode>(voiceProviderMode);
+  const macVoiceStartError = useRef('');
   const selectedVoiceProfileIdRef = useRef(selectedVoiceProfileId);
   // Jasper's own canned lines say "Sir"; the active profile may not. Not for
   // text relayed on the user's behalf, which is spoken as written.
@@ -1294,7 +1301,11 @@ export default function App() {
   const callAssistStreamRef = useRef<MediaStream | null>(null);
 
   const createVoiceService = useCallback((provider: VoiceProviderMode): LiveVoiceService => (
-    provider === 'openai-realtime' || provider === 'openai-realtime-elevenlabs' ? new LazyOpenAIRealtimeService() : new LazyJarvisService()
+    provider === 'cli-voice'
+      ? new LazyLocalCliVoiceService()
+      : provider === 'openai-realtime' || provider === 'openai-realtime-elevenlabs'
+        ? new LazyOpenAIRealtimeService()
+        : new LazyJarvisService()
   ), []);
 
   if (!serviceRef.current) {
@@ -1787,13 +1798,15 @@ export default function App() {
   }, []);
 
 		  const activeIdleTimeoutMs = () => (
-			      voiceProviderRef.current === 'openai-realtime' || voiceProviderRef.current === 'openai-realtime-elevenlabs'
+			      voiceProviderRef.current === 'cli-voice' || voiceProviderRef.current === 'openai-realtime' || voiceProviderRef.current === 'openai-realtime-elevenlabs'
 			          ? OPENAI_REALTIME_ACTIVE_IDLE_TIMEOUT_MS
 			          : ACTIVE_IDLE_TIMEOUT_MS
 		  );
 
   const currentConversationSource = () => (
-    voiceProviderRef.current === 'openai-realtime'
+    voiceProviderRef.current === 'cli-voice'
+      ? 'cli-voice'
+      : voiceProviderRef.current === 'openai-realtime'
       ? 'openai-realtime'
       : voiceProviderRef.current === 'openai-realtime-elevenlabs'
         ? 'openai-realtime-elevenlabs'
@@ -2546,19 +2559,35 @@ export default function App() {
       `\n\n(Note for Jasper: ${describeGeminiVisionFailure(answer.reason)}, so ${describeVisionProvider(answer.provider)} ${did} instead. Say so in a few words.)`
   );
 
+  const askSelectedVisionModel = async (
+    question: string,
+    images: { data: string; mimeType: string }[],
+  ) => {
+    if (isOpenAIToolMode) return null; // The agent already checks the vision route in this mode.
+    const status = await executeLocalAgentAction('model_routes_status');
+    if (!status.components?.find((component: { id: string }) => component.id === 'vision')?.route) return null;
+    const result = await executeLocalAgentAction('ai_complete', {
+      component: 'vision', prompt: question, images,
+    });
+    const text = String(result.text || '').trim();
+    if (!text) throw new Error('The selected vision model returned no answer.');
+    return { text, provider: String(result.provider || ''), model: String(result.model || '') };
+  };
+
   const analyzeUploadedImage = async (image: UploadedVisionImage, question: string) => {
+    const selected = await askSelectedVisionModel(question, [{ data: image.imageBase64, mimeType: image.mimeType }]);
+    if (selected) return { text: selected.text, provider: describeVisionProvider(selected.provider) };
     const askAgent = async () => {
       const result = await executeLocalAgentAction('openai_vision', { question, imageBase64: image.imageBase64, mimeType: image.mimeType });
       const text = String(result.text || '').trim();
       if (!text) throw new Error('No visual analysis was returned.');
       return { text, provider: String(result.provider || 'openai'), model: String(result.model || OPENAI_TEXT_MODEL) };
     };
-    if (isOpenAIToolMode) {
+    const googleApiKey = isOpenAIToolMode ? '' : await resolveGoogleApiKey();
+    if (isOpenAIToolMode || !googleApiKey) {
       const answer = await askAgent();
       return { text: answer.text, provider: describeVisionProvider(answer.provider) };
     }
-    const googleApiKey = await resolveGoogleApiKey();
-    if (!googleApiKey) throw new Error('No API key is configured for vision analysis.');
     const { GoogleGenAI } = await import('@google/genai');
     const askGemini = async () => {
       const ai = new GoogleGenAI({ apiKey: googleApiKey });
@@ -2579,9 +2608,6 @@ export default function App() {
   };
 
   const analyzeCameraFrame = async (args: any): Promise<string> => {
-    const googleApiKey = isOpenAIToolMode ? '' : await resolveGoogleApiKey();
-    if (!isOpenAIToolMode && !googleApiKey) return 'No API key is configured for vision analysis.';
-
     const question = String(args?.question || 'What do you see in the camera?').trim();
     const mode = resolveSnapshotMode(question, String(args?.mode || ''));
     const responseLength = resolveSnapshotResponseLength(question, String(args?.responseLength || ''), mode);
@@ -2606,6 +2632,14 @@ export default function App() {
             return 'Photo captured.';
         }
 
+        const selected = await askSelectedVisionModel(`${question}\nInspection: ${mode}. Answer length: ${responseLength}.`, [{ data, mimeType: 'image/jpeg' }]);
+        if (selected) {
+            suppressVisionAssistantTextRef.current = true;
+            suppressVisionAssistantTextUntilRef.current = Date.now() + 90000;
+            addLog(`Vision (${describeVisionProvider(selected.provider)}): ${selected.model}`, 'SYSTEM');
+            return selected.text;
+        }
+        const googleApiKey = isOpenAIToolMode ? '' : await resolveGoogleApiKey();
         const askAgentVision = async () => {
             const result = await executeLocalAgentAction('openai_vision', {
                 question,
@@ -2621,11 +2655,11 @@ export default function App() {
             };
         };
 
-        if (isOpenAIToolMode) {
+        if (isOpenAIToolMode || !googleApiKey) {
             const answer = await askAgentVision();
             suppressVisionAssistantTextRef.current = true;
             suppressVisionAssistantTextUntilRef.current = Date.now() + 90000;
-            addLog(`OpenAI Vision: ${answer.model}`, 'SYSTEM');
+            addLog(`Vision (${describeVisionProvider(answer.provider)}): ${answer.model}`, 'SYSTEM');
             return answer.text;
         }
 
@@ -2756,9 +2790,6 @@ export default function App() {
   };
 
   const analyzeScreenFrame = async (args: any): Promise<string> => {
-    const googleApiKey = isOpenAIToolMode ? '' : await resolveGoogleApiKey();
-    if (!isOpenAIToolMode && !googleApiKey) return 'No API key is configured for screen analysis.';
-
     const question = String(args?.question || 'What do you see on my screen?').trim();
     const mode = resolveSnapshotMode(question, String(args?.mode || ''));
     const responseLength = resolveSnapshotResponseLength(question, String(args?.responseLength || ''), mode);
@@ -2793,6 +2824,16 @@ export default function App() {
                 description: text,
             },
         });
+        const selected = await askSelectedVisionModel(
+            `${question}\nDisplays: ${screens.map(screen => screen.label).join(', ')}. Inspection: ${mode}. Answer length: ${responseLength}.`,
+            screens.map(screen => ({ data: screen.imageBase64, mimeType: screen.mimeType || 'image/jpeg' })),
+        );
+        if (selected) {
+            showScreenAnswer(selected.text);
+            addLog(`Screen Vision (${describeVisionProvider(selected.provider)}): ${selected.model}`, 'SYSTEM');
+            return selected.text;
+        }
+        const googleApiKey = isOpenAIToolMode ? '' : await resolveGoogleApiKey();
         const askAgentVision = async () => {
             const result = await executeLocalAgentAction('openai_vision', {
                 question,
@@ -2804,7 +2845,7 @@ export default function App() {
                 })),
                 mode,
                 responseLength,
-            }, SCREEN_CAPTURE_TIMEOUT_MS);
+            });
             return {
                 text: String(result.text || 'I captured the screens, but no visual analysis was returned.').trim(),
                 model: String(result.model || OPENAI_TEXT_MODEL),
@@ -2812,10 +2853,10 @@ export default function App() {
             };
         };
 
-        if (isOpenAIToolMode) {
+        if (isOpenAIToolMode || !googleApiKey) {
             const answer = await askAgentVision();
             showScreenAnswer(answer.text);
-            addLog(`OpenAI Screen Vision: ${answer.model}`, 'SYSTEM');
+            addLog(`Screen Vision (${describeVisionProvider(answer.provider)}): ${answer.model}`, 'SYSTEM');
             return answer.text;
         }
 
@@ -4214,16 +4255,30 @@ export default function App() {
     return 'Google runtime selected.';
   };
 
+  const handleSetupUseCliVoice = async (access: VoiceAccess) => {
+    const current = voiceProviderRef.current;
+    const cloudVoiceReady = (isGeminiVoiceProvider(current) ? access.gemini : access.openai)
+      && (!current.endsWith('-elevenlabs') || access.elevenlabs);
+    if (current === 'cli-voice' || cloudVoiceReady) return 'Model routes saved.';
+    await handleVoiceProviderChange('cli-voice');
+    if (voiceProviderRef.current !== 'cli-voice') throw new Error('Model routes were saved. Select Mac Voice in Settings to finish voice setup.');
+    return 'Model routes saved and Mac Voice selected.';
+  };
+
   const handleSetupStartVoice = async () => {
+    macVoiceStartError.current = '';
+    if (voiceProviderRef.current === 'cli-voice') enableNativeVoiceFromClick();
     clearGeminiLiveRefusalNotice();
     routeDashboardTo('overview', 'setup:voice-test', { exitOrbMode: true });
-    await initializeJarvis({ runMorningRoutine: false });
+    if (!await initializeJarvis({ runMorningRoutine: false })) throw new Error(macVoiceStartError.current || 'Voice could not start. Check your microphone, voice provider, and helper status.');
   };
 
   const handleSetupStartWake = async () => {
+    macVoiceStartError.current = '';
+    if (voiceProviderRef.current === 'cli-voice') enableNativeVoiceFromClick();
     clearGeminiLiveRefusalNotice();
     routeDashboardTo('overview', 'setup:wake-test', { exitOrbMode: true });
-    if (!isWakeListening) await startWakeListener();
+    if (!isWakeListening && !await startWakeListener()) throw new Error(macVoiceStartError.current || 'The wake listener could not start. Check your microphone and voice provider.');
   };
 
   const handleSetupStartCamera = async () => {
@@ -5389,6 +5444,10 @@ export default function App() {
                 },
             });
         } else {
+            if (voiceProvider === 'cli-voice') {
+                macVoiceStartError.current = e.message;
+                setVisualData({ type: 'info', info: { title: 'Mac Voice could not start', description: e.message } });
+            }
             addLog(`Init Failed: ${e.message}`, 'SYSTEM');
         }
         setConnectionState(ConnectionState.ERROR);
@@ -6181,7 +6240,9 @@ export default function App() {
 		    wakeSpeechActiveRef.current = false;
 		    resetWakeTranscriptBuffer();
 	    addLog(
-	        voiceProvider === 'openai-realtime'
+	        voiceProvider === 'cli-voice'
+              ? "Wake Status: starting Mac Voice + CLI wake session; listening for 'Hey Jasper'."
+              : voiceProvider === 'openai-realtime'
 	            ? "Wake Status: starting OpenAI Realtime wake session; waiting for transcription."
 	            : voiceProvider === 'openai-realtime-elevenlabs'
 	              ? "Wake Status: starting OpenAI + ElevenLabs wake session; waiting for transcription."
@@ -6328,12 +6389,14 @@ export default function App() {
             }
         releaseVoiceSessionLock('wake listener failed');
         if (showGeminiLiveModelUnavailable(e, voiceProvider)) return false;
+        if (voiceProvider === 'cli-voice') macVoiceStartError.current = e.message;
 	        addLog(`Wake Listener Failed: ${e.message}`, 'SYSTEM');
         return false;
     }
   };
 
 	  const toggleWakeListener = () => {
+        if (!wakeSession.isListeningRef.current && voiceProviderRef.current === 'cli-voice') enableNativeVoiceFromClick();
         clearGeminiLiveRefusalNotice();
 	    if (wakeSession.isListeningRef.current) stopWakeListener();
 	    else {
@@ -6738,9 +6801,18 @@ export default function App() {
     addLog('Call Assist: DRAFTING REPLY', 'SYSTEM');
 
     try {
-		        const reply = isOpenAIToolMode || voiceProviderRef.current === 'openai-realtime' || voiceProviderRef.current === 'openai-realtime-elevenlabs'
-		            ? (await executeLocalAgentAction('openai_call_reply', { transcript: recentTranscript, mode: 'standard' }, 30000)).reply
-		            : await generateGeminiCallReply(recentTranscript);
+        const voice = voiceProviderRef.current;
+        const useHelper = isOpenAIToolMode || voice === 'cli-voice' || voice.startsWith('openai-realtime');
+        let selectedRoute = false;
+        if (!useHelper) {
+          const status = await executeLocalAgentAction('model_routes_status');
+          selectedRoute = Boolean(status.components?.find((item: { id: string }) => item.id === 'calls')?.route);
+        }
+        const reply = useHelper || selectedRoute || !await resolveGoogleApiKey()
+          ? (await executeLocalAgentAction('openai_call_reply', {
+              transcript: recentTranscript, mode: 'standard', routeOnly: selectedRoute,
+            }, 120000)).reply
+          : await generateGeminiCallReply(recentTranscript);
 
 	        const cleanReply = String(reply || '').trim();
 	        if (!cleanReply) throw new Error('No reply was generated.');
@@ -6837,6 +6909,7 @@ export default function App() {
 	  const handleOrbPrimaryAction = () => {
         clearGeminiLiveRefusalNotice();
 	      if (connectionState === ConnectionState.DISCONNECTED) {
+          if (voiceProviderRef.current === 'cli-voice') enableNativeVoiceFromClick();
           const shouldPlaySpamCallerStartupGreeting = selectedVoiceProfileIdRef.current === 'spam-caller';
 	          void initializeJarvis({
               runMorningRoutine: !shouldPlaySpamCallerStartupGreeting,
@@ -7164,6 +7237,14 @@ export default function App() {
         voiceOptions={voiceOptions.map(option => ({ value: option.value, label: option.label }))}
         providerControls={[
           {
+            id: 'cli-voice',
+            label: 'Mac Voice (no key)',
+            active: isCliVoiceMode,
+            tone: 'green',
+            title: 'Use built-in Mac speech with your signed-in Claude, Codex, or Gemini CLI login — no API key needed.',
+            onClick: () => handleVoiceProviderChange('cli-voice'),
+          },
+          {
             id: 'openai-realtime',
             label: 'OpenAI Realtime',
             active: isOpenAIVoiceMode,
@@ -7245,7 +7326,7 @@ export default function App() {
           },
         ]}
         providerSetupPanel={<AiProviderSetupPanel onLog={addLog} />}
-        aiModelsPanel={<AiModelsPanel />}
+        aiModelsPanel={<AiModelsPanel onUseCliVoice={handleSetupUseCliVoice} />}
         macControlPanel={<MacControlPanel />}
         connectorsPanel={<ConnectorsPanel onLog={addLog} />}
         cleanInstallEvidencePanel={<CleanInstallEvidencePanel onLog={addLog} />}
@@ -7394,6 +7475,7 @@ export default function App() {
         onOpenView={(view) => routeDashboardTo(view, 'setup wizard', { exitOrbMode: true })}
         onUseOpenAI={handleSetupUseOpenAI}
         onUseGoogle={handleSetupUseGoogle}
+        onUseCliVoice={handleSetupUseCliVoice}
         onStartVoice={handleSetupStartVoice}
         onStartWake={handleSetupStartWake}
         onStartCamera={handleSetupStartCamera}

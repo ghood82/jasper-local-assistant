@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.electron.jasper-alpha.mac-speech</string>
+  <key>CFBundleName</key><string>Jasper Mac Voice</string>
+  <key>NSMicrophoneUsageDescription</key><string>Jasper uses the microphone to recognize your spoken commands on this Mac when you start Mac Voice.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Jasper uses on-device speech recognition to turn spoken Mac Voice commands into text.</string>
+</dict></plist>

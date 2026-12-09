@@ -109,6 +109,13 @@ export async function signNotarizeAlphaMac(options = {}, runner = runCommand) {
         path.join(appPath, 'Contents/Resources/app/desktop/native/jasper-host-approval')],
     },
     {
+      id: 'codesign_native_mac_speech',
+      command: 'codesign',
+      args: ['--force', '--options', 'runtime', '--timestamp', '--sign', identity,
+        '--entitlements', path.join(projectRoot, 'build/mac-speech-entitlements.plist'),
+        path.join(appPath, 'Contents/Resources/app/desktop/native/jasper-mac-speech')],
+    },
+    {
       id: 'codesign_app',
       command: 'codesign',
       args: [
@@ -200,6 +207,7 @@ export async function signNotarizeAlphaMac(options = {}, runner = runCommand) {
   }
 
   await runStep(runner, commandLog, plannedSteps.find(step => step.id === 'codesign_native_host_approval'));
+  await runStep(runner, commandLog, plannedSteps.find(step => step.id === 'codesign_native_mac_speech'));
   await runStep(runner, commandLog, plannedSteps.find(step => step.id === 'codesign_app'));
   await runStep(runner, commandLog, plannedSteps.find(step => step.id === 'verify_codesign'));
   await runStep(runner, commandLog, plannedSteps.find(step => step.id === 'zip_for_notary'));

@@ -3,7 +3,7 @@ import type { VoiceProviderMode } from '../services/liveVoiceTypes';
 export const VOICE_PROVIDER_STORAGE_KEY = 'jasper-voice-provider-mode';
 const providerValues = new Set<VoiceProviderMode>([
   'gemini-live', 'gemini-live-31', 'gemini-live-35-elevenlabs',
-  'openai-realtime', 'openai-realtime-elevenlabs',
+  'openai-realtime', 'openai-realtime-elevenlabs', 'cli-voice',
 ]);
 const isProvider = (value: unknown): value is VoiceProviderMode =>
   typeof value === 'string' && providerValues.has(value as VoiceProviderMode);

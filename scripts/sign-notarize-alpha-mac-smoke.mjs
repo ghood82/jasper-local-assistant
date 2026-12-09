@@ -120,6 +120,7 @@ try {
   assert.equal(result.notary.submissionId, 'notary-submission-1');
   assert.deepEqual(commands.map(command => command.id), [
     'codesign_native_host_approval',
+    'codesign_native_mac_speech',
     'codesign_app',
     'verify_codesign',
     'zip_for_notary',

@@ -1,6 +1,6 @@
 # Jasper New User Setup Guide
 
-Last updated: 2026-09-07
+Last updated December 9, 2026
 
 This guide is for someone who downloaded Jasper for Mac and wants to get it
 running without using Terminal or creating developer accounts.
@@ -82,35 +82,31 @@ those should be clearly disclosed before use.
 After Jasper opens:
 
 1. Wait for the Setting up Jasper progress window to complete.
-2. Follow the Jasper welcome screen and choose your AI provider.
-3. In Jasper Setup, confirm the local helper is ready.
-4. Save your provider key directly in the Connect AI access step. Open full
-   Model Access for advanced provider settings when needed.
-5. Test the microphone with a simple voice request.
-6. Connect optional services when ready, review the safety status, and finish
-   setup. Optional steps can be skipped and revisited later.
-7. If you are testing the release package, open Settings > Clean Install
-   Evidence and download the tester checklist after setup.
+2. Open **Connect AI access**. Choose a CLI you already use on this Mac, confirm the login check, and apply it. You can also enter a provider API key.
+3. Open **Test voice**. If Jasper selected Mac Voice, start the test and allow microphone and speech access when macOS asks. If on-device speech is unavailable, press **⌘J** to type a question.
+4. In **Connect optional services**, connect the services you want or finish setup and return later.
+5. If you are testing the release package, open Settings > Clean Install Evidence and download the tester checklist after setup.
 
 If Jasper says the local helper is unavailable, quit Jasper and reopen it. If it
 still does not recover, open the Jasper Setup panel and use Create diagnostics.
 
 ## Required: Connect AI Access
 
-Jasper needs AI access before it can listen, speak, reason, summarize, or use
-model-backed tools.
+In **Connect AI access**, choose the account that should answer your questions. Applying a CLI login selects it for all seven model choices, including vision and meeting summaries. You can change individual choices later in **Settings > AI Models**.
 
-Jasper offers the following setup path in the direct-download alpha:
+- **Claude Code** uses a Claude account already signed in to the CLI.
+- **Codex** uses a ChatGPT account signed in to Codex CLI 0.174.0.
+- **Gemini CLI** uses an eligible Google Code Assist Standard or Enterprise account signed in to a supported 0.72 release. Personal Google plans that use Antigravity CLI have a different sign-in.
+- **API key** lets you connect a provider directly. Jasper stores the key on this Mac using macOS Keychain when available. Cloud streaming voice and picture generation require their own supported provider keys.
 
-- Add API key: paste a provider API key into Settings > Model Access. Jasper
-  stores it locally on this Mac, using macOS Keychain when available.
+With Mac Voice, speech recognition runs on your Mac and the selected provider receives the text needed to answer. Recognition depends on the on-device speech support available for your language.
 
 Settings > Model Access also shows a Provider Access Routes section. That
 section explains which route is available for each provider:
 
 - Add API key: supported for API-driven providers such as OpenAI, Gemini, and
   ElevenLabs.
-- Local account session: supported for local provider tools such as Codex CLI
+- Local account session: supported for local provider tools such as Codex CLI, Gemini CLI,
   or Claude Code when the user has installed and signed in to that tool outside
   Jasper.
 - Connect account: shown as not supported yet when Jasper does not have an
@@ -137,6 +133,7 @@ Only approve permissions for features you want:
 | Permission | Needed for | What happens if it is off |
 | --- | --- | --- |
 | Microphone | Voice input, wake/listening mode, calls | Jasper cannot hear you |
+| Speech Recognition | Mac Voice with local System Dictation | Use ⌘J to type a question |
 | Camera | Camera vision requests | Jasper cannot inspect the camera view |
 | Screen Recording | Screen understanding | Jasper cannot inspect what is on your display |
 | Accessibility | Cursor/gesture/desktop control features | Jasper cannot control parts of the Mac UI |

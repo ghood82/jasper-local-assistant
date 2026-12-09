@@ -35,6 +35,8 @@ export function buildClaudeWebSearchArgs(model = CLAUDE_WEB_SEARCH_MODEL) {
     '--output-format', 'stream-json',
     '--verbose',
     '--model', model,
+    '--restricted', '--disable-slash-commands',
+    '--settings', '{"disableAllHooks":true}',
     '--tools', 'WebSearch',
     '--allowedTools', 'WebSearch',
     '--strict-mcp-config',

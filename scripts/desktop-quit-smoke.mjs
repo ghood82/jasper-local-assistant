@@ -67,6 +67,7 @@ function fixture({ choice = 0, stop = async () => {} } = {}) {
     dialog: { showMessageBox: async (...args) => { state.dialogs.push(args.at(-1)); return { response: choice }; } },
     agentRestartTimer: 1, agentWatchdogInFlight: false, agentWatchdogResumeAt: 0, agentRestartFailures: 0,
     agentRecovery: { canAttempt: () => true, healthy: () => {} },
+    macSpeech: { reset: () => { state.speechStopped = true; } },
     readinessReporter: { reject() {}, last: () => null }, readinessDiagnostics: { recovery: () => 'Synthetic recovery guidance' },
     releaseIdentity: { identityFailureCause: () => null }, agentIdentityFailureReason: null,
     recordAgentRestartFailure: () => { state.restartFailure = true; },
@@ -98,6 +99,7 @@ for (const firstId of ['local', 'barehands']) for (const choice of [0, 1]) {
   assert.deepEqual(f.state.exits, []);
   await tick();
   assert.deepEqual(f.state.stops, ['local', 'barehands']);
+  assert.equal(f.state.speechStopped, true);
   gates[firstId].reject(new Error('Synthetic child stop rejection'));
   await tick();
   assert.equal(f.state.closes, 0);

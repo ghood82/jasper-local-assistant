@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { executeLocalAgentAction } from '../utils/computerAgent';
 import { friendlyAgentError } from '../utils/macControl';
 import { playEarcon } from '../utils/earcons';
+import { applyVerifiedCliPreset, confirmSetupCliCheck, type VoiceAccess } from '../utils/setupCliConsent';
+import { useOwnedConfirmation } from './Notifications';
 import { MakingPicturesSettings } from './MakingPicturesSettings';
 
 type Provider = {
@@ -38,6 +40,12 @@ const KEY_PROVIDERS = [
   { id: 'openai_compatible', label: 'Custom endpoint key (optional)', placeholder: 'Key for your custom endpoint', url: '' },
 ];
 
+const CLI_QUICK_PRESETS = [
+  { id: 'claude-subscription', label: 'Use Claude CLI for all', hint: 'Uses `claude auth login`' },
+  { id: 'chatgpt-subscription', label: 'Use OpenAI Codex CLI for all', hint: 'Codex CLI 0.174.0 with a ChatGPT login. Use the default model or gpt-6.2-sol.' },
+  { id: 'gemini-subscription', label: 'Use Google Gemini CLI for all', hint: 'Gemini CLI 0.72.1 or a later 0.72 patch with Code Assist Standard or Enterprise' },
+];
+
 const cleanError = friendlyAgentError;
 
 // Older helpers (or anything unexpected) may answer without these lists; never
@@ -54,7 +62,9 @@ function normalizeStatus(raw: any): Status | null {
 
 const OUTDATED_HELPER = 'Update or restart the Jasper helper to choose AI models.';
 
-export function AiModelsPanel() {
+export function AiModelsPanel({ onUseCliVoice }: { onUseCliVoice: (access: VoiceAccess) => Promise<string> }) {
+  const { confirm, perform } = useOwnedConfirmation();
+  const checkCli = () => confirmSetupCliCheck(message => confirm({ title: 'Check CLI login', message, confirmLabel: 'Run check' }), perform);
   const [status, setStatus] = useState<Status | null>(null);
   const [loadError, setLoadError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Route>>({});
@@ -96,6 +106,39 @@ export function AiModelsPanel() {
       playEarcon('success', 0.04);
     } catch (error) {
       setNotes(current => ({ ...current, [componentId]: { tone: 'orange', text: cleanError(error) } }));
+      playEarcon('attention', 0.05);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const applyAll = async (providerId: string) => {
+    setBusy(`all-${providerId}`);
+    try {
+      const definition = providerById(providerId);
+      let raw;
+      if (providerId === 'default') {
+        raw = await executeLocalAgentAction('save_model_routes', {
+          allComponents: true, route: { provider: 'default' },
+        }, undefined, { dashboard: true });
+      } else {
+        const applied = await applyVerifiedCliPreset(providerId, checkCli);
+        if (!applied) return;
+        raw = applied.saved;
+        await onUseCliVoice(applied.voiceAccess);
+      }
+      const next = normalizeStatus(raw);
+      if (!next) throw new Error(OUTDATED_HELPER);
+      setStatus(next);
+      const nextDrafts: Record<string, Route> = {};
+      for (const component of next.components) {
+        nextDrafts[component.id] = component.route || { provider: 'default', model: '' };
+      }
+      setDrafts(nextDrafts);
+      setNotes({ __all__: { tone: 'green', text: providerId === 'default' ? 'All features reset to Jasper defaults.' : `${definition?.label || providerId} applied to all seven model routes.` } });
+      playEarcon('success', 0.04);
+    } catch (error) {
+      setNotes({ __all__: { tone: 'orange', text: cleanError(error) } });
       playEarcon('attention', 0.05);
     } finally {
       setBusy('');
@@ -161,6 +204,40 @@ export function AiModelsPanel() {
 
       {status && (
         <>
+          <div className="mx-5 mb-4 rounded-[14px] p-4" style={{ background: 'var(--jx-fill)' }}>
+            <div className="jx-headline">Use one login for all model routes</div>
+            <p className="jx-caption mt-0.5">
+              Choose Claude Code, Codex, or Gemini CLI with a Code Assist Standard or Enterprise account. Jasper checks the login before applying it to answers, vision, notes, and the other model routes.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {CLI_QUICK_PRESETS.map(preset => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="jx-button jx-button-secondary"
+                  disabled={Boolean(busy)}
+                  title={preset.hint}
+                  onClick={() => void applyAll(preset.id)}
+                >
+                  {busy === `all-${preset.id}` ? 'Applying…' : preset.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="jx-button jx-button-secondary"
+                disabled={Boolean(busy)}
+                onClick={() => void applyAll('default')}
+              >
+                Reset all to defaults
+              </button>
+            </div>
+            {notes.__all__ && (
+              <div className="mt-2">
+                <span role="status" className={`jx-chip jx-chip-${notes.__all__.tone}`} style={{ whiteSpace: 'normal' }}>{notes.__all__.text}</span>
+              </div>
+            )}
+          </div>
+
           <div className="mx-5 mb-5 overflow-hidden rounded-[14px]" style={{ background: 'var(--jx-fill)' }}>
             {status.components.map(component => {
               const draft = drafts[component.id] || { provider: 'default', model: '' };
@@ -180,7 +257,7 @@ export function AiModelsPanel() {
                       className="jx-select"
                       aria-label={`${component.label} provider`}
                       value={draft.provider}
-                      disabled={busy === component.id}
+                      disabled={Boolean(busy)}
                       onChange={event => {
                         const nextProvider = event.target.value;
                         const definition = providerById(nextProvider);
@@ -195,7 +272,7 @@ export function AiModelsPanel() {
                       )}
                       {status.providers.map(option => (
                         <option key={option.id} value={option.id}>
-                          {option.label}{option.configured ? '' : ' — needs a key'}
+                          {option.label}{option.configured ? '' : CLI_QUICK_PRESETS.some(preset => preset.id === option.id) ? ' — check CLI login' : ' — needs a key'}
                         </option>
                       ))}
                     </select>
@@ -228,9 +305,9 @@ export function AiModelsPanel() {
                         )}
                         <div className="flex gap-2">
                           {draft.provider === 'custom' && (
-                            <button type="button" className="jx-button" disabled={busy === component.id} onClick={() => void save(component.id, draft)}>Save</button>
+                            <button type="button" className="jx-button" disabled={Boolean(busy)} onClick={() => void save(component.id, draft)}>Save</button>
                           )}
-                          <button type="button" className="jx-button jx-button-secondary" disabled={busy === component.id} onClick={() => void test(component.id)}>Test</button>
+                          <button type="button" className="jx-button jx-button-secondary" disabled={Boolean(busy)} onClick={() => void test(component.id)}>Test</button>
                         </div>
                       </>
                     )}
@@ -271,7 +348,7 @@ export function AiModelsPanel() {
                       onKeyDown={event => { if (event.key === 'Enter') void saveKey(item.id); }}
                       autoComplete="off"
                     />
-                    <button type="button" className="jx-button" disabled={!keys[item.id] || busy === `key-${item.id}`} onClick={() => void saveKey(item.id)}>Save</button>
+                    <button type="button" className="jx-button" disabled={!keys[item.id] || Boolean(busy)} onClick={() => void saveKey(item.id)}>Save</button>
                     {note && <span role="status" className={`jx-chip jx-chip-${note.tone}`}>{note.text}</span>}
                   </div>
                 );

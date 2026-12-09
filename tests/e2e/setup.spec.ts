@@ -56,17 +56,75 @@ test('guided setup retains welcome and focus, saves AI access inline, and finish
   await expect(wizard.getByLabel('OpenAI API key', { exact: true })).toHaveValue('');
   expect(saved).toHaveLength(1);
   expect(saved[0].args).toMatchObject({ provider: 'openai', apiKey: 'setup-test-key' });
-  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
   const finish = wizard.getByRole('button', { name: 'Finish setup', exact: true }).last();
   await expect(finish).toBeEnabled();
   await finish.focus();
   await page.keyboard.press('Tab');
   expect(await wizard.evaluate(element => element.contains(document.activeElement))).toBe(true);
-  await page.screenshot({ path: 'test-results/setup-review-1440.png', fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('setup-review-1440.png'), fullPage: true });
   await finish.click();
   await expect(wizard).toBeHidden();
   expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('complete');
   expect(errors).toEqual([]);
+});
+
+test('1-click CLI login finishes setup with zero API keys and selects Mac Voice', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const routeSaves: any[] = [];
+  let cliReady = false;
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    const payload = request.method() === 'POST' ? request.postDataJSON() : {};
+    if (payload.action === 'save_model_routes') {
+      routeSaves.push(payload.args);
+      cliReady = true;
+    }
+    await route.fulfill({
+      headers: mockHeaders,
+      json: {
+        ok: true,
+        runtime: {
+          localAgent: { baseUrl: 'http://127.0.0.1:14267' },
+          providers: {
+            openaiConfigured: false,
+            geminiConfigured: false,
+            cliBrainConfigured: cliReady,
+            cliBrainProvider: cliReady ? 'claude-subscription' : '',
+            cliBrainLabel: cliReady ? 'Claude (your Claude subscription)' : '',
+          },
+        },
+        components: cliReady ? [{ id: 'brain', route: { provider: 'claude-subscription' } }] : [],
+        accessRegistry: {
+          providers: [
+            { id: 'claude-code', routerProviderId: 'claude-subscription', label: 'Claude Code', category: 'local-account-provider', installed: true, signedIn: true, configured: true, routes: [{ id: 'claude-code:local-session', type: 'local-session', supported: true, configured: true, installed: true, signedIn: true, status: 'available' }] },
+            { id: 'codex-cli', routerProviderId: 'chatgpt-subscription', label: 'Codex CLI', category: 'local-account-provider', installed: true, signedIn: true, configured: true, routes: [{ id: 'codex-cli:local-session', type: 'local-session', supported: true, configured: true, installed: true, signedIn: true, status: 'available' }] },
+            { id: 'gemini-cli', routerProviderId: 'gemini-subscription', label: 'Gemini CLI', category: 'local-account-provider', installed: false, signedIn: false, configured: false, routes: [{ id: 'gemini-cli:local-session', type: 'local-session', supported: true, configured: false, installed: false, signedIn: false, status: 'needs-setup' }] },
+          ],
+        },
+        security: { killSwitch: false },
+        nativeContext: { permissionMatrix: [] },
+        accounts: [], items: [], todos: [], reminders: [], memories: [], documents: [],
+        message: payload.action === 'save_model_routes' ? 'Claude CLI applied to all Jasper features.' : 'Ready.',
+      },
+    });
+  });
+  await page.goto('/?ui=presence');
+  const welcome = page.getByRole('dialog', { name: "I'm Jasper." });
+  await expect(welcome).toBeVisible();
+  await welcome.getByRole('button', { name: 'Use my CLI login', exact: true }).click();
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  const finish = wizard.getByRole('button', { name: 'Finish setup', exact: true });
+  await expect(finish).toBeDisabled();
+  await expect(wizard.getByRole('button', { name: 'Use existing Gemini login', exact: true })).toBeDisabled();
+  await wizard.getByRole('button', { name: 'Use existing Claude login', exact: true }).click();
+  await expect(wizard.getByText('Claude CLI applied to all Jasper features.')).toBeVisible();
+  expect(routeSaves).toEqual([{ allComponents: true, route: { provider: 'claude-subscription' } }]);
+  expect(await page.evaluate(() => localStorage.getItem('jasper-voice-provider-mode'))).toBe('cli-voice');
+  await expect(finish).toBeEnabled();
+  await finish.click();
+  await expect(wizard).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('complete');
 });
 
 test('setup remains usable on a narrow screen and does not finish with an unavailable helper', async ({ page }) => {
@@ -78,14 +136,12 @@ test('setup remains usable on a narrow screen and does not finish with an unavai
   await page.goto('/?ui=presence');
   const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
   await expect(wizard).toBeVisible();
-  await wizard.getByRole('button', { name: /Connect AI access/ }).click();
+  await wizard.getByRole('button', { name: 'OpenAI', exact: true }).click();
   await expect(wizard.getByLabel('OpenAI API key', { exact: true })).toBeVisible();
-  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
   await expect(wizard.getByRole('button', { name: 'Finish setup', exact: true }).last()).toBeDisabled();
-  await expect(wizard.getByRole('heading', { name: 'Review and start using Jasper' })).toBeInViewport();
   const dimensions = await wizard.evaluate(element => ({ width: element.clientWidth, scroll: element.scrollWidth }));
   expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
-  await page.screenshot({ path: 'test-results/setup-review-390.png', fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('setup-review-390.png'), fullPage: true });
   await page.keyboard.press('Escape');
   await expect(wizard).toBeHidden();
   expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).toBe('dismissed');
@@ -100,7 +156,6 @@ test('setup requires a known safety status before marking core setup complete', 
   await page.goto('/?ui=presence');
   const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
   await expect(wizard).toBeVisible();
-  await wizard.getByRole('button', { name: /Review and start using Jasper/ }).click();
   await expect(wizard.getByRole('button', { name: 'Finish setup', exact: true }).last()).toBeDisabled();
 });
 
@@ -191,6 +246,7 @@ test('environment-managed route and incomplete stored replacement remain explici
   await page.goto('/?ui=presence');
   await page.getByRole('dialog').getByRole('button', { name: /Connect AI access/ }).click();
   const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await wizard.getByRole('button', { name: 'OpenAI', exact: true }).click();
   await expect(wizard.getByText(/Current OpenAI route: https:\/\/managed.example\/v1/)).toBeVisible();
   await expect(wizard.getByText(/Saved replacement incomplete for OpenAI/)).toBeVisible();
   await expect(wizard.getByText(/Existing runtime access may still be in use/)).toBeVisible();
@@ -210,7 +266,7 @@ test('Model Access preserves an unsaved base URL across CLI status refresh', asy
     return route.fulfill({ headers: mockHeaders, json: {
       ok: true, token: 'fixture-token', preview: 'Check CLI login?', message: 'Fixture status refreshed.', cliAuthAllowed: true,
       providers: [{ id: 'openai', configured: true, settings: { baseUrl: '', textModel: 'saved-cloud-model' } }],
-      accessRegistry: { providers: [{ id: 'codex-cli', label: 'Codex CLI', category: 'local-account-provider', installed: true, configured: false, routes: [] }] },
+      accessRegistry: { providers: [{ id: 'codex-cli', routerProviderId: 'chatgpt-subscription', label: 'Codex CLI', category: 'local-account-provider', installed: true, configured: false, routes: [] }] },
       runtime: { providers: { openaiConfigured: true } }, security: { killSwitch: false },
     } });
   });
@@ -259,4 +315,73 @@ test('closing setup while approval is prepared cancels the late proposal', async
   release!();
   await expect.poll(() => operations).toEqual(['prepare', 'cancel']);
   await expect(page.getByRole('alertdialog', { name: 'Check CLI login', exact: true })).toHaveCount(0);
+});
+
+test('Settings verifies a CLI login before replacing model routes and selecting Mac Voice', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('jasper-first-run-setup-v1', 'complete');
+    localStorage.setItem('jasper-voice-provider-mode', 'gemini-live-31');
+  });
+  let verified = false;
+  let saved = false;
+  const approvals: string[] = [];
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: mockHeaders });
+    const payload = request.method() === 'POST' ? request.postDataJSON() : {};
+    if (new URL(request.url()).pathname === '/setup/cli-consent') {
+      approvals.push(payload.operation);
+      if (payload.operation === 'commit') verified = true;
+      return route.fulfill({ headers: mockHeaders, json: {
+        ok: true, token: 'fixture-token', preview: 'Verify your local CLI login?',
+      } });
+    }
+    if (payload.action === 'save_model_routes') {
+      expect(verified).toBe(true);
+      expect(payload.args).toEqual({ allComponents: true, route: { provider: 'chatgpt-subscription' } });
+      saved = true;
+    }
+    const account = { id: 'codex-cli', label: 'Codex CLI', category: 'local-account-provider',
+      routerProviderId: 'chatgpt-subscription', installed: true, signedIn: verified, configured: verified, routes: [] };
+    return route.fulfill({ headers: mockHeaders, json: {
+      ok: true, cliAuthAllowed: true, accessRegistry: { providers: [account] },
+      providers: [{ id: 'chatgpt-subscription', label: 'Codex CLI', defaultModel: 'default', suggestions: [] }],
+      components: [{ id: 'brain', label: 'Quick answers', route: saved ? { provider: 'chatgpt-subscription', model: 'default' } : null }],
+      runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: {} }, security: { killSwitch: false },
+    } });
+  });
+  await page.goto('/?ui=presence');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const preset = page.getByRole('button', { name: 'Use OpenAI Codex CLI for all' });
+  await preset.click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(() => approvals).toEqual(['prepare', 'cancel']);
+  expect(saved).toBe(false);
+  expect(await page.evaluate(() => localStorage.getItem('jasper-voice-provider-mode'))).toBe('gemini-live-31');
+  await preset.click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Run check', exact: true }).click();
+  await expect.poll(() => approvals).toEqual(['prepare', 'cancel', 'prepare', 'commit']);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('jasper-voice-provider-mode'))).toBe('cli-voice');
+  expect(saved).toBe(true);
+});
+
+test('Finish setup rechecks a CLI login that expired while the wizard was open', async ({ page }) => {
+  let verified = true;
+  await page.route('http://127.0.0.1:14267/**', route => route.fulfill({ headers: mockHeaders, json: {
+    ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: {
+      cliBrainConfigured: verified, cliBrainProvider: 'chatgpt-subscription',
+    } }, accessRegistry: { providers: [{ id: 'gemini-cli', label: 'Gemini CLI (Code Assist)',
+      category: 'local-account-provider', installed: true, signedIn: true, configured: true, routes: [] }] },
+    security: { killSwitch: false },
+  } }));
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  const finish = wizard.getByRole('button', { name: 'Finish setup' });
+  await expect(finish).toBeEnabled();
+  await expect(wizard.getByText(/Cached Google login found/)).toBeVisible();
+  verified = false;
+  await finish.click();
+  await expect(wizard.getByText('Setup status changed.', { exact: false })).toBeVisible();
+  await expect(finish).toBeDisabled();
+  expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).not.toBe('complete');
 });

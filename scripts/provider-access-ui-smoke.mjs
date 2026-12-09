@@ -11,18 +11,18 @@ const setupWizardSource = await fs.readFile(path.join(projectRoot, 'components',
 
 assert.match(
   modelAccessSource,
-  /only need OpenAI[\s\S]*or[\s\S]*Gemini/i,
-  'Model Access should tell users that one core API key is required.',
+  /answers without an API key[\s\S]*OpenAI or Gemini key here for streaming voice/i,
+  'Model Access should explain keyless answers and the optional streaming voice key.',
 );
 assert.match(
   modelAccessSource,
-  /first-party CLI credential reuse/i,
+  /Choose a login in AI Models to use it for answers, vision, and summaries/i,
   'Model Access should expose first-party CLI credential reuse as a setup route.',
 );
 assert.match(
   modelAccessSource,
-  /OAuth\/device-code login/i,
-  'Model Access should expose OAuth/device-code login as a provider route option.',
+  /\{route\.label\}[\s\S]*\{route\.userAction\}/,
+  'Model Access should display the access registry’s label and sign-in instructions for each route.',
 );
 assert.match(
   modelAccessSource,
@@ -66,8 +66,8 @@ assert.match(
 );
 assert.match(
   modelAccessSource,
-  /first-party CLI credential reuse/i,
-  'Provider Access Routes should describe supported first-party CLI credential reuse routes.',
+  /Check CLI login/,
+  'Provider Access Routes should offer the explicit CLI login check.',
 );
 assert.match(
   modelAccessSource,
@@ -86,8 +86,8 @@ assert.match(
 );
 assert.match(
   setupWizardSource,
-  /Choose at least one required AI API provider and save access here/i,
-  'First-run setup should make one core API provider required.',
+  /Choose a CLI login on this Mac or enter an API key/i,
+  'First-run setup should offer 1-click CLI login or API-key setup.',
 );
 assert.match(
   setupWizardSource,
@@ -101,7 +101,7 @@ assert.match(
 );
 assert.match(
   setupWizardSource,
-  /Required API role/i,
+  /Provider charges/i,
   'First-run setup should explain what the required API powers.',
 );
 assert.match(
@@ -113,6 +113,11 @@ assert.match(
   setupWizardSource,
   /Use existing Claude login/i,
   'First-run setup should expose existing Claude login reuse.',
+);
+assert.match(
+  setupWizardSource,
+  /Use existing Gemini login/i,
+  'First-run setup should expose existing Gemini CLI login reuse.',
 );
 assert.match(
   setupWizardSource,
@@ -131,8 +136,8 @@ assert.match(
 );
 assert.match(
   setupWizardSource,
-  /OAuth\/device-code login is still planned/i,
-  'First-run setup should keep OAuth/device-code login marked as planned.',
+  /Cloud voice streaming and image generation require a provider API key/i,
+  'First-run setup should explain which features require a provider API key.',
 );
 
 console.log('Provider access UI smoke checks passed.');

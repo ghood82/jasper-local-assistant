@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-export const CLI_PROBE_PREVIEW = 'Run Codex and Claude login checks? These CLIs may contact their providers using their own local accounts. Jasper will not pass its provider keys.';
+export const CLI_PROBE_PREVIEW = 'Check the Codex, Claude Code, and Gemini CLI logins on this Mac? Codex and Claude may contact their providers. For Gemini, Jasper checks for a cached Google login.';
 export const isSetupConsentRequest = (req, allowedOrigins) => allowedOrigins.has(req.headers.origin)
   && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.origin || '')
   && req.headers['x-jasper-setup-consent'] === 'dashboard';

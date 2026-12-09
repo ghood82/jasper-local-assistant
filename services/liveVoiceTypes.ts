@@ -3,7 +3,8 @@ export type VoiceProviderMode =
   | 'gemini-live-31'
   | 'gemini-live-35-elevenlabs'
   | 'openai-realtime'
-  | 'openai-realtime-elevenlabs';
+  | 'openai-realtime-elevenlabs'
+  | 'cli-voice';
 export type ElevenLabsLatencyMode = 'standard' | 'fast';
 
 export interface ElevenLabsVoiceConfig {

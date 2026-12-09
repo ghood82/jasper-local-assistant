@@ -94,13 +94,18 @@ assert.match(
 );
 assert.match(
   wizardSource,
-  /Save user-owned OpenAI, Gemini, or compatible API access in Step 2 before testing voice/i,
-  'Voice step should direct users back to the inline AI access connector.',
+  /Choose your Claude, Codex, or Gemini CLI login.*in Step 1 before testing voice/i,
+  'Voice step should direct users back to Step 1 CLI login or API key setup.',
 );
 assert.match(
   wizardSource,
-  /Choose at least one required AI API provider and save access here/i,
-  'AI access step should make the required API provider actionable.',
+  /Choose a CLI login on this Mac or enter an API key/i,
+  'AI access step should make 1-click CLI login or API key actionable.',
+);
+assert.match(
+  wizardSource,
+  /Use existing Gemini login/,
+  'AI access step should expose Google Gemini CLI 1-click login.',
 );
 assert.match(
   wizardSource,
@@ -129,7 +134,7 @@ assert.match(
 );
 assert.match(
   wizardSource,
-  /Required API role/,
+  /Provider charges/,
   'AI access step should explain what the required API powers.',
 );
 assert.match(
@@ -144,7 +149,7 @@ assert.match(
 );
 assert.match(
   wizardSource,
-  /code projects, reviews, and repair passes/i,
+  /A CLI login powers answers, vision, meeting notes, and memory/i,
   'AI access step should explain provider routing when multiple AIs are connected.',
 );
 assert.match(
@@ -159,7 +164,7 @@ assert.match(
 );
 assert.match(
   wizardSource,
-  /OAuth\/device-code login is still planned/i,
+  /Cloud voice streaming and image generation require a provider API key/i,
   'AI access step should keep OAuth/device-code login marked as planned.',
 );
 assert.doesNotMatch(
@@ -270,4 +275,18 @@ for (const mode of ['openai', 'gemini', 'compatible']) {
   }
 }
 
-console.log('First-run setup wizard checks passed, including actual save/voice interruption and compatible-text preservation.');
+// Exercise the actual voice selection boundary for a usable existing cloud voice, or no key.
+for (const [current, access, expected] of [
+  ['gemini-live-31', { openai: true, gemini: false }, 'cli-voice'],
+  ['gemini-live-31', { gemini: true }, 'gemini-live-31'],
+  ['openai-realtime', { openai: true }, 'openai-realtime'],
+  ['openai-realtime-elevenlabs', { openai: true, elevenlabs: false }, 'cli-voice'],
+]) {
+  const voiceProviderRef = { current };
+  await actualCallback(appSource, 'App.tsx', 'handleSetupUseCliVoice', {
+    voiceProviderRef, isGeminiVoiceProvider: value => value.startsWith('gemini'),
+    handleVoiceProviderChange: async value => { voiceProviderRef.current = value; },
+  })(access);
+  assert.equal(voiceProviderRef.current, expected);
+}
+console.log('First-run setup wizard checks passed.');

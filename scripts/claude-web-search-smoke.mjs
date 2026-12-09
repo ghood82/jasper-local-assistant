@@ -233,7 +233,9 @@ assert.ok(isUntrustedAction('claude_web_search'), 'web text is screened for inje
   const agentSource = readFileSync(new URL('../server/localAgent.mjs', import.meta.url), 'utf8');
   assert.match(agentSource, /case 'claude_web_search':\s*return claudeWebSearch\(args\);/);
   assert.match(agentSource, /action: 'claude_web_search',/, 'the action is in the catalogue');
-  assert.match(agentSource, /runClaudeWebSearch\(\{\s*query,\s*command: process\.env\.JASPER_CLAUDE_CLI \|\| 'claude',\s*env: claudeCliEnv\(\),\s*\}\)/, 'it runs with the sign-in environment, never the agent\'s own');
+  assert(agentSource.includes("await requirePlanLogin('claude', command, env, execFileAsync)"));
+  assert(agentSource.includes('const env = claudeCliEnv();'));
+  assert(agentSource.includes('runClaudeWebSearch({ query, command, env, spawnImpl: spawn })'));
   assert.match(agentSource, /provider: 'claude-subscription',/);
   assert.match(readFileSync(new URL('../server/competitiveExpansion.mjs', import.meta.url), 'utf8'), /readActions: \[[^\]]*'claude_web_search'[^\]]*\]/, 'it is listed under a connection');
   const adminControls = readFileSync(new URL('../components/AdminControlsPanel.tsx', import.meta.url), 'utf8');

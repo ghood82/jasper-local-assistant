@@ -1,8 +1,11 @@
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import {
+  CODEX_DISABLED_TOOL_FEATURES,
   MODEL_COMPONENT_IDS,
   MODEL_PROVIDERS,
+  codexCliEnv,
   createModelRouter,
   friendlyProviderError,
   normalizeBaseUrl,
@@ -202,11 +205,19 @@ function fakeClaudeSpawn(reply, calls) {
   };
 }
 process.env.ANTHROPIC_API_KEY = 'sk-placeholder-should-not-leak';
+const mockPlanStatus = async (_command, args) => {
+  if (args.includes('--version')) return { stdout: 'codex-cli 0.174.0' };
+  if (args.includes('--bundled')) return { stdout: JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', visibility: 'list' }] }) };
+  if (args.includes('login')) return { stderr: 'Logged in using ChatGPT' };
+  return { stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' };
+};
 const cliCalls = [];
 const subscription = createModelRouter({
+  readCliAccounts: async () => ({ 'claude-code': { signedIn: true } }),
   readRoutes: async () => ({ brain: { provider: 'claude-subscription', model: 'sonnet' }, vision: { provider: 'claude-subscription' } }),
   writeRoutes: async () => {},
   getApiKey: async () => '',
+  runCliMetadata: mockPlanStatus,
   spawnImpl: fakeClaudeSpawn({ type: 'result', is_error: false, result: 'subscription says hi' }, cliCalls),
 });
 const subAnswer = await subscription.completeIfRouted('brain', { system: 'Be brief.', prompt: 'hello' });
@@ -230,33 +241,94 @@ const signedOut = createModelRouter({
   readRoutes: async () => ({ brain: { provider: 'claude-subscription', model: 'opus' } }),
   writeRoutes: async () => {},
   getApiKey: async () => '',
+  runCliMetadata: mockPlanStatus,
   spawnImpl: fakeClaudeSpawn({ type: 'result', is_error: true, result: 'Not logged in · Please run /login' }, []),
 });
 await assert.rejects(signedOut.completeIfRouted('brain', { prompt: 'x' }), /claude auth login/);
 delete process.env.ANTHROPIC_API_KEY;
 
-// Existing ChatGPT plan selections stay paused until their owner picks a replacement.
-// Explicitly selecting it cannot launch an agent with access to local tools.
-let spawned = false;
-const retiredPlan = createModelRouter({
-  readRoutes: async () => ({ memory: { provider: 'chatgpt-subscription' }, calls: { provider: 'gemini' } }),
-  writeRoutes: async () => {},
-  getApiKey: async () => '',
-  spawnImpl: () => { spawned = true; throw new Error('unexpected CLI launch'); },
+// OpenAI Codex CLI subscription runs in a tool-disabled read-only temp directory without OPENAI_API_KEY.
+{
+  const env = codexCliEnv({ PATH: '/bin', HOME: '/Users/x', CODEX_HOME: '/Users/x/.codex', OPENAI_API_KEY: 'sk-placeholder-secret' });
+  assert.deepEqual(env, { PATH: '/bin', HOME: '/Users/x', CODEX_HOME: '/Users/x/.codex' });
+  const codexCalls = [];
+  const codexRouter = createModelRouter({
+    readRoutes: async () => ({ memory: { provider: 'chatgpt-subscription', cliRouteVersion: 1, model: 'default' }, vision: { provider: 'chatgpt-subscription', cliRouteVersion: 1, model: 'gpt-6.2-sol' } }),
+    writeRoutes: async () => {},
+    getApiKey: async () => '',
+    runCliMetadata: mockPlanStatus,
+    spawnImpl: (command, args, options) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = new EventEmitter();
+      child.stdin.end = async (input) => {
+        const answerPath = args[args.indexOf('--output-last-message') + 1];
+        await fs.writeFile(answerPath, 'codex plan says hi\n', 'utf8');
+        codexCalls.push({ command, args, cwd: options.cwd, env: options.env, input });
+        child.emit('close', 0);
+      };
+      return child;
+    },
+  });
+  const codexReply = await codexRouter.completeIfRouted('memory', { system: 'Summarize.', prompt: 'notes' });
+  assert.equal(codexReply.text, 'codex plan says hi');
+  assert.equal(codexCalls[0].command, process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : 'codex');
+  if (process.platform === 'darwin') assert(codexCalls[0].args.includes('codex'));
+  for (const feature of CODEX_DISABLED_TOOL_FEATURES) {
+    const idx = codexCalls[0].args.indexOf(feature);
+    assert(idx > 0 && codexCalls[0].args[idx - 1] === '--disable', `codex disables ${feature}`);
+  }
+  assert(codexCalls[0].args.includes('--ignore-user-config'));
+  assert(codexCalls[0].args.includes('--ignore-rules'));
+  assert(codexCalls[0].args.includes('mcp_servers={}'));
+  assert.equal(codexCalls[0].args[codexCalls[0].args.indexOf('--sandbox') + 1], 'read-only');
+  assert.equal(codexCalls[0].env.OPENAI_API_KEY, undefined);
+
+  const codexVision = await codexRouter.completeIfRouted('vision', { prompt: 'describe', images: [{ mimeType: 'image/png', data: 'AA==' }] });
+  assert.equal(codexVision.text, 'codex plan says hi');
+  assert(codexCalls[1].args.includes('--image'));
+  assert.equal(codexCalls[1].args[codexCalls[1].args.indexOf('-m') + 1], 'gpt-6.2-sol');
+}
+
+// A disabled route from a previous release must never resume sending user data implicitly.
+const legacy = createModelRouter({ readRoutes: async () => ({ brain: { provider: 'chatgpt-subscription', baseUrl: 'https://legacy.example/v1' } }) });
+await assert.rejects(legacy.completeIfRouted('brain', { prompt: 'notes' }), /Select the Codex login again/);
+const morningComponents = ['brain', 'workBrain'];
+assert.equal(await legacy.firstCliRouteFor(morningComponents), null);
+const separateKey = createModelRouter({ readRoutes: async () => ({ workBrain: { provider: 'openrouter' } }) });
+assert.equal(await separateKey.firstCliRouteFor(morningComponents), null, 'never use a paid Work Brain key for background briefings');
+const mixed = createModelRouter({ readRoutes: async () => ({ brain: { provider: 'openai' }, workBrain: { provider: 'claude-subscription' } }) });
+assert.equal((await mixed.firstCliRouteFor(morningComponents)).provider, 'claude-subscription');
+const billedLogin = createModelRouter({
+  readRoutes: async () => ({ brain: normalizeRoute({ provider: 'chatgpt-subscription' }) }),
+  runCliMetadata: async (cmd, args) => args.includes('--version')
+    ? { stdout: 'codex-cli 0.174.0' } : { stderr: 'Logged in using an API key' },
+  spawnImpl: () => assert.fail('Never submit a subscription request with a billed key'),
 });
-await assert.rejects(retiredPlan.completeIfRouted('memory', { prompt: 'notes' }), /Choose another provider/);
-assert.match((await retiredPlan.test({ route: { provider: 'chatgpt-subscription' } })).message, /Choose another provider/);
-assert.match((await retiredPlan.test({ component: 'memory' })).message, /Choose another provider/);
-assert.match((await retiredPlan.status()).components.find(c => c.id === 'memory').routeUnavailableReason, /Choose another provider/);
-assert.equal((await retiredPlan.routeFor('calls')).provider, 'gemini');
-assert.equal((await retiredPlan.status()).providers.some(provider => provider.id === 'chatgpt-subscription'), false);
-await assert.rejects(retiredPlan.save({ component: 'memory', route: { provider: 'chatgpt-subscription' } }), /Choose another provider/);
-await assert.rejects(retiredPlan.completeWithRoute({ provider: 'chatgpt-subscription' }, { prompt: 'notes' }), /Choose another provider/);
-assert.equal(spawned, false);
+await assert.rejects(billedLogin.completeIfRouted('brain', { prompt: 'notes' }), /subscription login/);
+
+// 1-click apply routes all components at once, and reset clears them.
+{
+  let allStored = {};
+  const allRouter = createModelRouter({
+    readRoutes: async () => allStored,
+    writeRoutes: async next => { allStored = next; },
+    getApiKey: async () => '',
+  });
+  const applied = await allRouter.save({ allComponents: true, route: { provider: 'claude-subscription' } });
+  for (const id of MODEL_COMPONENT_IDS) {
+    assert.equal(allStored[id]?.provider, 'claude-subscription', `${id} routed in 1 click`);
+  }
+  assert.match(applied.message, /set for all Jasper features/);
+  await allRouter.save({ allComponents: true, route: { provider: 'default' } });
+  assert.deepEqual(allStored, {});
+}
 
 // If the supported CLI closes stdin early, the router reports its exit.
 const earlyExit = createModelRouter({
   readRoutes: async () => ({ memory: { provider: 'claude-subscription' } }),
+  runCliMetadata: mockPlanStatus,
   spawnImpl: () => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();

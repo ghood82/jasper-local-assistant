@@ -8,7 +8,7 @@ import { buildProviderAccessRegistry } from '../server/providerAccessRegistry.mj
 // import the local agent, start it, load its credentials, or call a provider.
 const source = await fs.readFile(new URL('../server/localAgent.mjs', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('localAgent.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const names = ['isLoopbackHost', 'normalizeOpenAICompatibleBaseUrl', 'currentOpenAIBaseUrl', 'currentOpenAITextModel', 'currentOpenAIImageModel', 'currentOpenAIRealtimeModel', 'requireOpenAIKey', 'openAIJson', 'normalizeOpenAIModelName', 'normalizeProviderSettings', 'applyProviderSettingEnvValue', 'applyProviderSettingsToEnv', 'saveProviderCredentialNow', 'loadProviderCredentialsIntoEnv', 'getProviderClientConfig', 'providerSettingsForStatus', 'serializeProviderSetup', 'saveProviderCredential', 'providerCredentialsStatus'];
+const names = ['isLoopbackHost', 'normalizeOpenAICompatibleBaseUrl', 'currentOpenAIBaseUrl', 'currentOpenAITextModel', 'currentOpenAIImageModel', 'currentOpenAIRealtimeModel', 'requireOpenAIKey', 'openAIJson', 'normalizeOpenAIModelName', 'normalizeProviderSettings', 'applyProviderSettingEnvValue', 'applyProviderSettingsToEnv', 'saveProviderCredentialNow', 'loadProviderCredentialsIntoEnv', 'getProviderClientConfig', 'providerSettingsForStatus', 'serializeProviderSetup', 'saveProviderCredential', 'routedBrainStatus', 'providerCredentialsStatus'];
 const helpers = names.map(name => {
   const declaration = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   assert(declaration, `runtime helper exists: ${name}`);
@@ -139,6 +139,7 @@ context.providerCredentialStoreInfo = () => ({ mode: 'fixture', label: 'Fixture 
 context.localAgentSecurity = { status: () => ({ killSwitch: true }) };
 context.buildProviderAccessRegistry = buildProviderAccessRegistry;
 context.commandExists = async () => false;
+context.modelRouter = { routeFor: async () => ({ provider: 'chatgpt-subscription', model: 'default' }) };
 context.localAccountAuthMonitor = { status: async () => [] };
 context.providerCredentialEnvSources = new Map([['openai', 'macos-keychain']]);
 persisted.openai.credentialUpdatePending = true;
@@ -147,6 +148,9 @@ assert.equal(providerStatus.providers[0].configured, true);
 assert.equal(providerStatus.providers[0].source, 'macos-keychain');
 assert.match(providerStatus.providers[0].sourceLabel, /existing runtime access/);
 assert.equal(providerStatus.cliAuthAllowed, false);
+assert.equal(providerStatus.routedBrain.configured, false);
+context.localAccountAuthMonitor = { status: async () => ({ 'codex-cli': { installed: true, signedIn: true, statusChecked: true } }) };
+assert.equal((await actualProviderCredentialsStatus()).routedBrain.configured, true);
 delete context.process.env.OPENAI_API_KEY;
 providerStatus = await actualProviderCredentialsStatus();
 assert.equal(providerStatus.providers[0].configured, false);

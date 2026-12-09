@@ -369,7 +369,7 @@ export const AiProviderSetupPanel: React.FC<AiProviderSetupPanelProps> = ({ onLo
           <div>
             <div className="jx-title">Connect AI</div>
             <div className="jx-caption mt-1">
-              Pick one provider, paste your key, done. You only need OpenAI <em>or</em> Gemini to use Jasper — ElevenLabs is optional.
+              Use a signed-in CLI in AI Models for answers without an API key. Add an OpenAI or Gemini key here for streaming voice. ElevenLabs is optional.
             </div>
           </div>
           <button
@@ -612,7 +612,7 @@ export const AiProviderSetupPanel: React.FC<AiProviderSetupPanelProps> = ({ onLo
             <div>
               <div className="jx-headline">Provider Access Routes</div>
               <div className="mt-1 text-[12px] leading-5 text-[color:var(--jx-label-secondary)]">
-                Shows whether each provider uses a local API key, OAuth/device-code login, first-party CLI credential reuse, an OpenAI-compatible endpoint, or is not supported yet. Core assistant features use the selected API provider; Codex and Claude routes are used only by coding workflows that select those CLIs.
+                Check which API keys, local CLI logins, and OpenAI-compatible endpoints are available. Choose a login in AI Models to use it for answers, vision, and summaries. Streaming cloud voice and picture generation require their own provider access.
               </div>
             </div>
             {status.accessRegistry?.summary && (

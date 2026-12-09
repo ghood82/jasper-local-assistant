@@ -33,9 +33,9 @@ const registry = await buildProviderAccessRegistry({
 });
 
 assert.equal(registry.version, 1);
-assert.equal(registry.summary.total, 5);
+assert.equal(registry.summary.total, 6);
 assert.equal(registry.summary.apiKeySupported, 3);
-assert.equal(registry.summary.accountSupported, 2);
+assert.equal(registry.summary.accountSupported, 3);
 assert.equal(registry.summary.unsupportedAccountRoutes, 3);
 assert.equal(registry.summary.oauthDeviceRoutes, 1);
 assert.equal(registry.summary.openAiCompatibleRoutes, 1);
@@ -75,7 +75,7 @@ assert.equal(codex.installed, true);
 assert.equal(codex.signedIn, true);
 assert.equal(codex.routes.find(route => route.type === 'local-session')?.status, 'available');
 assert.match(codex.routes.find(route => route.type === 'local-session')?.label || '', /First-party CLI credential reuse/i);
-assert.match(codex.routes.find(route => route.type === 'local-session')?.userAction || '', /code-project, review, and repair workflows/i);
+assert.match(codex.routes.find(route => route.type === 'local-session')?.userAction || '', /answers, vision, and summaries/i);
 assert.equal(codex.routes.find(route => route.type === 'api-key')?.supported, false);
 
 const claude = registry.providers.find(provider => provider.id === 'claude-code');
@@ -85,6 +85,12 @@ assert.equal(claude.installed, true);
 assert.equal(claude.signedIn, false);
 assert.equal(claude.routes.find(route => route.type === 'local-session')?.status, 'needs-setup');
 assert.match(claude.routes.find(route => route.type === 'local-session')?.userAction || '', /claude auth login/i);
-assert.match(claude.routes.find(route => route.type === 'local-session')?.policyNote || '', /does not replace the required Jasper model API key/i);
+assert.match(claude.routes.find(route => route.type === 'local-session')?.policyNote || '', /tool-free mode/i);
+
+const geminiCli = registry.providers.find(provider => provider.id === 'gemini-cli');
+assert(geminiCli, 'Gemini CLI route should be present');
+assert.equal(geminiCli.routerProviderId, 'gemini-subscription');
+assert.equal(geminiCli.routes.find(route => route.type === 'local-session')?.status, 'needs-setup');
+assert.match(geminiCli.routes.find(route => route.type === 'local-session')?.userAction || '', /@google\/gemini-cli/i);
 
 console.log('Provider access smoke checks passed.');

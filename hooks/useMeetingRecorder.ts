@@ -212,35 +212,38 @@ export function useMeetingRecorder({
   }, [addLog, stopRealtimeTranscription]);
 
   const summarizeMeeting = useCallback(async (rawTranscript: string) => {
-    if (IS_OPENAI_CONTEST_BUILD) {
-      const result = await executeLocalAgentAction('openai_meeting_summary', { transcript: rawTranscript });
-      return {
-        transcript: result.transcript || rawTranscript,
-        summary: result.summary || 'Meeting transcript saved without AI summary.',
-        actionItems: Array.isArray(result.actionItems) ? result.actionItems : [],
-      };
-    }
-
     if (!rawTranscript.trim()) {
       return { transcript: rawTranscript, summary: 'No transcript captured.', actionItems: [] };
     }
 
-    // Downloaded builds carry no key of their own, so the summary goes through
-    // the local agent: the model chosen for Meeting notes, or OpenAI. If that
-    // is not set up, the Gemini key saved in Jasper is used instead.
+    const hasMeetingRoute = async () => {
+      const status = await executeLocalAgentAction('model_routes_status', {});
+      const component = Array.isArray(status?.components)
+        ? status.components.find((entry: { id?: string } | null) => entry?.id === 'meetings')
+        : null;
+      if (component?.route === null) return false;
+      if (typeof component?.route?.provider === 'string' && component.route.provider) return true;
+      throw new Error('Could not confirm the Meeting notes route. Keeping the original transcript.');
+    };
+    const routed = await hasMeetingRoute();
     let apiKey = process.env.API_KEY || '';
-    if (!apiKey) {
+    if (routed || IS_OPENAI_CONTEST_BUILD || !apiKey) {
       try {
-        const result = await executeLocalAgentAction('openai_meeting_summary', { transcript: rawTranscript });
-        if (result?.summary) {
-          return {
-            transcript: result.transcript || rawTranscript,
-            summary: result.summary,
-            actionItems: Array.isArray(result.actionItems) ? result.actionItems : [],
-          };
-        }
-      } catch (error: any) {
-        addLog(`Meeting Summary: the Meeting notes model was unavailable (${error?.message || error}); trying the saved Gemini key.`, 'SYSTEM');
+        const result = await executeLocalAgentAction('openai_meeting_summary', {
+          transcript: rawTranscript,
+          ...(routed ? { routeOnly: true } : {}),
+        });
+        if (!result?.summary) throw new Error('The Meeting notes model returned no summary.');
+        return {
+          transcript: result.transcript || rawTranscript,
+          summary: result.summary,
+          actionItems: Array.isArray(result.actionItems) ? result.actionItems : [],
+        };
+      } catch (error) {
+        // stop() saves the raw transcript when the selected provider fails.
+        const uncertainDelivery = error instanceof Error && ('timeoutMs' in error || 'localAgentReachable' in error);
+        if (routed || IS_OPENAI_CONTEST_BUILD || uncertainDelivery || await hasMeetingRoute()) throw error;
+        addLog('Meeting Summary: the default OpenAI summary was unavailable. Trying the saved Gemini key.', 'SYSTEM');
       }
       try {
         const config = await executeLocalAgentAction('get_provider_client_config', { provider: 'gemini' });

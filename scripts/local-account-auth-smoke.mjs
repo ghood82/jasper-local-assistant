@@ -5,18 +5,36 @@ import path from 'node:path';
 import { createLocalAccountAuthMonitor, localAccountProbeEnv, parseLocalAccountStatus, resolveLocalAccountCommand } from '../server/localAccountAuth.mjs';
 import { createLocalAgentSecurity } from '../server/security/actionSecurity.mjs';
 import { isDashboardRequest, setDashboardCapability } from '../server/security/dashboardAuthority.mjs';
-const source = { HOME: '/fixture-home', PATH: '/fixture-bin', CODEX_HOME: '/fixture-codex', CLAUDE_CONFIG_DIR: '/fixture-claude', OPENAI_API_KEY: 'secret', GEMINI_API_KEY: 'secret', GOOGLE_CLIENT_SECRET: 'secret', NODE_OPTIONS: '--import malicious', SSH_AUTH_SOCK: '/private-socket' };
+const source = { HOME: '/fixture-home', PATH: '/fixture-bin', CODEX_HOME: '/fixture-codex', CLAUDE_CONFIG_DIR: '/fixture-claude', GEMINI_CLI_HOME: '/fixture-gemini', OPENAI_API_KEY: 'secret', GEMINI_API_KEY: 'secret', GOOGLE_CLIENT_SECRET: 'secret', NODE_OPTIONS: '--import malicious', SSH_AUTH_SOCK: '/private-socket' };
 assert.deepEqual(Object.keys(localAccountProbeEnv('codex', source)).sort(), ['CODEX_HOME', 'HOME', 'PATH']);
 assert.deepEqual(Object.keys(localAccountProbeEnv('claude', source)).sort(), ['CLAUDE_CONFIG_DIR', 'HOME', 'PATH']);
+assert.deepEqual(Object.keys(localAccountProbeEnv('gemini', source)).sort(), ['GEMINI_CLI_HOME', 'HOME', 'PATH']);
 let calls = 0;
 let now = 1000000;
-let outputs = { codex: { stderr: 'Logged in using ChatGPT' }, claude: { stdout: '{"loggedIn":true,"email":"not-returned@example.test"}' } };
+let outputs = {
+  codex: { stderr: 'Logged in using ChatGPT' },
+  claude: { stdout: '{"loggedIn":true,"authMethod":"claude.ai","email":"not-returned@example.test"}' },
+  gemini: { stdout: '0.72.1' },
+};
+let geminiFiles = { '/fixture-gemini/.gemini/settings.json': JSON.stringify({ security: { auth: { selectedType: 'oauth-personal' } } }) };
 const monitor = createLocalAccountAuthMonitor({ source, now: () => now,
   resolveCommand: async command => `/fixture-bin/${command}`,
+  fsImpl: {
+    stat: async file => {
+      assert.equal(file, '/fixture-gemini/.gemini/oauth_creds.json');
+      return { isFile: () => true };
+    },
+    readFile: async file => {
+      assert(!file.endsWith('oauth_creds.json'), 'Jasper never reads OAuth tokens');
+      if (Object.prototype.hasOwnProperty.call(geminiFiles, file)) return geminiFiles[file];
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+  },
   runCommand: async (executable, args, options) => {
     calls++;
     const command = path.basename(executable);
-    assert.deepEqual(args, command === 'codex' ? ['login', 'status'] : ['auth', 'status']);
+    if (command === 'codex' && args[0] === '--version') return { stdout: 'codex-cli 0.174.0' };
+    assert.deepEqual(args, command === 'codex' ? ['login', 'status'] : command === 'claude' ? ['--restricted', 'auth', 'status'] : ['--version']);
     assert.equal(options.timeout, 4500);
     assert.deepEqual(options.env, localAccountProbeEnv(command, source));
     if (outputs[command] instanceof Error) throw outputs[command];
@@ -26,28 +44,34 @@ const monitor = createLocalAccountAuthMonitor({ source, now: () => now,
 const initial = await monitor.status();
 assert.equal(calls, 0);
 assert.equal(initial['codex-cli'].installed, true);
+assert.equal(initial['gemini-cli'].installed, true);
 assert.equal(initial['codex-cli'].statusChecked, false);
 await assert.rejects(monitor.probe({ confirmed: false }), /explicit confirmation/);
 assert.equal(calls, 0);
 const checked = await monitor.probe({ confirmed: true });
-assert.equal(calls, 2);
+assert.equal(calls, 4);
 assert.equal(checked['codex-cli'].signedIn, true);
 assert.equal(checked['claude-code'].signedIn, true);
-assert.doesNotMatch(JSON.stringify(checked), /example\.test|ChatGPT|secret|fixture-bin/);
+assert.equal(checked['gemini-cli'].signedIn, true);
+assert.doesNotMatch(JSON.stringify(checked), /example\.test|ChatGPT|secret|fixture-bin|synthetic-refresh/);
 assert.equal((await monitor.status())['codex-cli'].cached, true);
-assert.equal(calls, 2);
+assert.equal(calls, 4);
 now += 300001;
 assert.equal((await monitor.status())['codex-cli'].statusChecked, false);
-assert.equal(calls, 2);
+assert.equal(calls, 4);
 for (const output of ['API key required', 'Error: login failed', 'authenticated?', '']) assert.equal(parseLocalAccountStatus('codex', output), null);
 for (const output of ['not JSON', '{}', '{"loggedIn":"true"}']) assert.equal(parseLocalAccountStatus('claude', output), null);
 assert.equal(parseLocalAccountStatus('codex', 'Not logged in'), false);
+assert.equal(parseLocalAccountStatus('codex', 'Logged in using an API key'), false);
+assert.equal(parseLocalAccountStatus('claude', '{"loggedIn":true,"authMethod":"api_key"}'), false);
 assert.equal(parseLocalAccountStatus('claude', '{"loggedIn":false}'), false);
-outputs = { codex: new Error('timeout'), claude: { stdout: 'unrecognized output' } };
+outputs = { codex: new Error('timeout'), claude: { stdout: 'unrecognized output' }, gemini: { stdout: '0.72.1' } };
+geminiFiles = {};
 const unavailable = await monitor.probe({ confirmed: true });
 assert.equal(unavailable['codex-cli'].statusChecked, false);
 assert.equal(unavailable['claude-code'].statusChecked, false);
 assert.equal(unavailable['claude-code'].statusUnavailable, true);
+assert.equal(unavailable['gemini-cli'].signedIn, false);
 const missing = createLocalAccountAuthMonitor({ resolveCommand: async () => '', runCommand: async () => assert.fail('Absent CLI must not execute') });
 assert.equal((await missing.probe({ confirmed: true }))['codex-cli'].installed, false);
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-cli-detection-'));

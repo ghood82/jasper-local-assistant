@@ -15,8 +15,8 @@ for (const [id, provider] of Object.entries(MODEL_PROVIDERS)) {
   assert.ok(PROVIDER_PAID_BY[id], `utils/costCoverage.js says how "${id}" is paid for`);
   // A provider that needs a key is charged per use; one that runs a local tool is not.
   if (provider.keyProvider && !provider.local) assert.equal(PROVIDER_PAID_BY[id], 'key', `${id} is charged to a key`);
-  if (['claude-cli', 'codex-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'plan', `${id} runs on the user's plan`);
-  if (provider.local && !['claude-cli', 'codex-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'free', `${id} runs on this Mac`);
+  if (['claude-cli', 'codex-cli', 'gemini-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'plan', `${id} runs on the user's plan`);
+  if (provider.local && !['claude-cli', 'codex-cli', 'gemini-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'free', `${id} runs on this Mac`);
 }
 
 // --- helpers to build the helper's two status answers --------------------------
@@ -26,7 +26,7 @@ const modelProviders = (keys = []) => Object.values(MODEL_PROVIDERS).map(provide
   configured: Boolean(provider.local || provider.id === 'custom' || keys.includes(provider.keyProvider)),
 }));
 const keyProviders = (keys = []) => ['openai', 'gemini', 'elevenlabs'].map(id => ({ id, configured: keys.includes(id) }));
-const accounts = (installed = []) => ['codex-cli', 'claude-code'].map(id => ({ id, installed: installed.includes(id), signedIn: false, statusChecked: false }));
+const accounts = (installed = []) => ['codex-cli', 'claude-code', 'gemini-cli'].map(id => ({ id, installed: installed.includes(id), signedIn: false, statusChecked: false }));
 const setup = ({ routes = {}, keys = [], tools = [], voiceProvider = '', toolMode = 'openai', imageProvider } = {}) => ({
   components: components(routes), modelProviders: modelProviders(keys), keyProviders: keyProviders(keys), accounts: accounts(tools), voiceProvider, toolMode, imageProvider,
 });
@@ -65,15 +65,40 @@ const paid = coverage => Object.fromEntries(coverage.rows.map(row => [row.id, ro
   assert.equal(spend.total.toFixed(4), '11.1925');
 }
 
-// Older saved ChatGPT model routes are paused, including when an OpenAI key is available.
+// ChatGPT and Gemini CLI model routes count as plan-covered (zero key cost), and Mac voice is free.
 {
-  const routes = { memory: { provider: 'chatgpt-subscription', model: 'default' } };
+  const routes = {
+    memory: { provider: 'chatgpt-subscription', model: 'default' },
+    brain: { provider: 'gemini-subscription', model: 'gemini-2.5-pro' },
+  };
   for (const keys of [[], ['openai']]) {
-    const saved = byId(describeCostCoverage(setup({ routes, keys, tools: ['codex-cli'] })));
-    assert.equal(saved.memory.paidBy, 'off');
-    assert.match(saved.memory.via, /Choose another provider/);
+    const saved = byId(describeCostCoverage(setup({ routes, keys, tools: ['codex-cli'], voiceProvider: 'cli-voice' })));
+    assert.equal(saved.memory.paidBy, 'plan');
+    assert.match(saved.memory.via, /Your ChatGPT plan/);
+    assert.equal(saved.brain.paidBy, 'plan');
+    assert.match(saved.brain.via, /eligible Gemini Code Assist account/);
+    assert.equal(saved.search.paidBy, keys.length ? 'key' : 'plan');
+    if (!keys.length) assert.match(saved.search.note, /English Wikipedia/);
+    assert.match(saved.talk.note, /Quick answers/);
+    assert.equal(saved.talk.paidBy, 'free');
     assert.equal(saved.jobs.paidBy, 'plan');
   }
+}
+
+{
+  const retired = byId(describeCostCoverage(setup({ routes: { brain: { provider: 'chatgpt-subscription', needsSetup: true } } })));
+  assert.equal(retired.brain.paidBy, 'off');
+  assert.equal(retired.search.paidBy, 'off');
+}
+
+// Mac speech has no voice API charge even when the chosen answer model is billed by key.
+{
+  const coverage = describeCostCoverage(setup({ keys: ['openai'], routes: { brain: { provider: 'openai' } }, voiceProvider: 'cli-voice' }));
+  assert.equal(coverage.billed.voice, false);
+  assert.equal(coverage.billed.text, true);
+  const rows = byId(coverage);
+  assert.equal(rows.talk.paidBy, 'free');
+  assert.equal(rows.brain.paidBy, 'key');
 }
 
 // --- Settings › AI Models › Making pictures decides which key pictures use ------

@@ -72,6 +72,7 @@ function mainUpdateFixture(overrides = {}) {
     },
     UpdateError: policy.UpdateError, releaseIdentity, agentRecovery: { canAttempt: () => true }, agentIdentityFailureReason: null,
     readinessReporter: { reject: reason => observed.rejections.push(reason) },
+    macSpeech: { reset() {} },
     DesktopUpdates: class { constructor(options) { return options; } }, desktopUpdates: null, agentRestartTimer: 1,
     ownsLocalAgent: true, localAgent: null, barehandsHelper: null, barehandsStarting: null, barehandsRenderWindow: null, staticServer: null, agentLogFd: null,
     setTimeout, clearTimeout,

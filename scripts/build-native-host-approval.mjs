@@ -4,7 +4,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function buildNativeHostApproval({ output = path.join(root, 'desktop/native/.build/jasper-host-approval'), arch = process.arch } = {}) {
+export function buildNativeHostApproval({ output = path.join(root, 'desktop/native/.build/jasper-host-approval'), arch = process.arch } = {}) {
+  return compileHelper({ output, arch, source: 'hostApproval.swift' });
+}
+
+export function buildNativeMacSpeech({ output, arch = process.arch }) {
+  const plist = path.join(root, 'desktop/native/macSpeech-Info.plist');
+  return compileHelper({ output, arch, source: 'macSpeech.swift',
+    flags: ['-parse-as-library', '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', plist] });
+}
+
+async function compileHelper({ output, arch, source, flags = [] }) {
   if (process.platform !== 'darwin') throw new Error('The native host approval helper requires macOS.');
   if (!['arm64', 'x64'].includes(arch)) throw new Error('Unsupported native helper architecture.');
   const cache = path.join(path.dirname(output), '.swift-module-cache');
@@ -14,7 +24,7 @@ export async function buildNativeHostApproval({ output = path.join(root, 'deskto
     await new Promise((resolve, reject) => {
       const child = spawn('/usr/bin/xcrun', ['swiftc', '-module-cache-path', cache,
         '-target', `${arch === 'x64' ? 'x86_64' : 'arm64'}-apple-macos13.0`,
-        path.join(root, 'desktop/native/hostApproval.swift'), '-o', output], {
+        ...flags, path.join(root, 'desktop/native', source), '-o', output], {
         env: { PATH: '/usr/bin:/bin', TMPDIR: cache, CLANG_MODULE_CACHE_PATH: cache, SWIFT_MODULECACHE_PATH: cache },
         stdio: ['ignore', 'inherit', 'inherit'],
       });
