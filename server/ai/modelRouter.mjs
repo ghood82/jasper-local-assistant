@@ -7,6 +7,8 @@
 // nothing changes until the user chooses something.
 
 import Anthropic from '@anthropic-ai/sdk';
+import { answerWithGoogleLogin } from './geminiAccount.mjs';
+import { resolveLocalAccountCommand } from '../localAccountAuth.mjs';
 import { spawn as nodeSpawn } from 'node:child_process';
 import nodeFs from 'node:fs/promises';
 import os from 'node:os';
@@ -39,6 +41,11 @@ export const MODEL_PROVIDERS = {
     keyProvider: null, defaultModel: 'default', vision: true, local: true, command: 'codex',
     fallsBackToBuiltIn: true,
     suggestions: ['default'],
+  },
+  'gemini-account': {
+    id: 'gemini-account', label: 'Gemini (your Google CLI login)', kind: 'antigravity-cli',
+    keyProvider: null, local: true, vision: false, command: 'agy', defaultModel: 'gemini-4-neon-medium',
+    suggestions: ['gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-carbon-medium'],
   },
   gemini: {
     id: 'gemini', label: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -109,7 +116,7 @@ export function normalizeBaseUrl(value) {
 // never send that key somewhere else. Only Custom and the on-this-Mac
 // providers, which hold no cloud key, take a different address.
 function takesCustomBaseUrl(definition) {
-  return definition.id === 'custom' || !definition.keyProvider;
+  return definition.kind !== 'antigravity-cli' && (definition.id === 'custom' || !definition.keyProvider);
 }
 
 export function normalizeRoute(input) {
@@ -121,6 +128,7 @@ export function normalizeRoute(input) {
   const model = String(input.model || definition.defaultModel || '').trim();
   if (!model) throw new Error(`${definition.label} needs a model name.`);
   if (model.length > MAX_MODEL_NAME || /[\s"'`]/.test(model)) throw new Error('That model name has characters Jasper cannot send.');
+  if (definition.kind === 'antigravity-cli' && !/^gemini-[\w.-]+$/i.test(model)) throw new Error('Choose a Gemini model from agy models.');
   const route = { provider, model };
   if (input.baseUrl && !takesCustomBaseUrl(definition)) {
     throw new Error(`${definition.label} always uses its own address. To use a different address, choose Custom OpenAI-compatible.`);
@@ -455,6 +463,7 @@ export function createModelRouter({
       if (definition.kind === 'anthropic') return await callAnthropic(definition, route, options);
       if (definition.kind === 'claude-cli') return await callClaudeCli(definition, route, options);
       if (definition.kind === 'codex-cli') return await callCodexCli(definition, route, options);
+      if (definition.kind === 'antigravity-cli') return await answerWithGoogleLogin(route, options, timeoutMs);
       if (definition.kind === 'gemini') return await callGemini(definition, route, options);
       return await callOpenAIChat(definition, route, options);
     } catch (error) {
@@ -484,6 +493,7 @@ export function createModelRouter({
     const providers = [];
     for (const definition of Object.values(MODEL_PROVIDERS)) {
       let configured = Boolean(definition.local || definition.id === 'custom');
+      if (definition.kind === 'antigravity-cli') configured = Boolean(await resolveLocalAccountCommand(definition.command));
       if (definition.keyProvider && !definition.local) {
         try { configured = Boolean(String(await getApiKey(definition.keyProvider) || '').trim()); } catch { configured = false; }
       }
@@ -505,6 +515,9 @@ export function createModelRouter({
     for (const [component, value] of Object.entries(updates)) {
       if (!MODEL_COMPONENTS[component]) throw new Error(`Unknown Jasper component "${component}".`);
       const route = normalizeRoute(value);
+      if (route?.provider === 'gemini-account' && MODEL_COMPONENTS[component].needsVision) {
+        throw new Error('Google CLI login accepts text. Choose an image-capable provider for Eyes.');
+      }
       if (route) next[component] = route; else delete next[component];
     }
     await writeRoutes(next);

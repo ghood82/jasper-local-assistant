@@ -190,11 +190,14 @@ export function AiModelsPanel() {
                     >
                       <option value="default">Jasper default</option>
                       {status.providers.map(option => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}{option.configured ? '' : ' — needs a key'}
+                        <option key={option.id} value={option.id} disabled={component.needsVision && option.id === 'gemini-account'}>
+                          {option.label}{option.configured ? '' : option.id === 'gemini-account' ? ' — install Antigravity CLI' : ' — needs a key'}
                         </option>
                       ))}
                     </select>
+                    {draft.provider === 'gemini-account' && (
+                      <p className="jx-caption">Sign in to Google with <code>agy</code> in Terminal. Use Test to check that this account can answer.</p>
+                    )}
                     {draft.provider !== 'default' && (
                       <>
                         <input

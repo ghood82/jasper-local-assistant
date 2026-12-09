@@ -15,8 +15,8 @@ for (const [id, provider] of Object.entries(MODEL_PROVIDERS)) {
   assert.ok(PROVIDER_PAID_BY[id], `utils/costCoverage.js says how "${id}" is paid for`);
   // A provider that needs a key is charged per use; one that runs a local tool is not.
   if (provider.keyProvider && !provider.local) assert.equal(PROVIDER_PAID_BY[id], 'key', `${id} is charged to a key`);
-  if (['claude-cli', 'codex-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'plan', `${id} runs on the user's plan`);
-  if (provider.local && !['claude-cli', 'codex-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'free', `${id} runs on this Mac`);
+  if (['claude-cli', 'codex-cli', 'antigravity-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'plan', `${id} runs on the user's plan`);
+  if (provider.local && !['claude-cli', 'codex-cli', 'antigravity-cli'].includes(provider.kind)) assert.equal(PROVIDER_PAID_BY[id], 'free', `${id} runs on this Mac`);
 }
 
 // --- helpers to build the helper's two status answers --------------------------

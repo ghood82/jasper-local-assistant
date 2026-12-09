@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import {
   MODEL_COMPONENT_IDS,
@@ -327,4 +329,58 @@ assert.match((await missing.test({ route: { provider: 'chatgpt-subscription' } }
 delete process.env.OPENAI_API_KEY;
 
 assert(Object.keys(MODEL_PROVIDERS).length >= 8);
+// Exercise the same account command and stdin protocol the packaged helper uses.
+const fixtureBin = await fsp.mkdtemp(path.join(os.tmpdir(), 'jasper-agy-fixture-'));
+const previousPath = process.env.PATH;
+const googleKeyNames = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI'];
+const previousGoogleEnv = Object.fromEntries(googleKeyNames.map(name => [name, process.env[name]]));
+try {
+  for (const name of googleKeyNames) process.env[name] = 'synthetic-key-isolation-test';
+  const executable = path.join(fixtureBin, 'agy');
+  await fsp.writeFile(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+const turn = JSON.parse(fs.readFileSync(0, 'utf8'));
+assert.equal(turn.event, 'user');
+assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
+for (const name of ${JSON.stringify(googleKeyNames)}) assert.equal(process.env[name], undefined);
+assert.deepEqual(fs.readdirSync('.'), []);
+assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-neon-medium');
+assert.ok(args.includes('--disable-slash-commands'));
+assert.ok(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.deny.includes('mcp(*)'));
+const fail = turn.message.content.includes('simulated logout');
+const response = fail ? {status:'ERROR', error:'authentication required'} : {status:'SUCCESS', response:'Fixture Gemini reply'};
+console.log(JSON.stringify({event:'result',result:response}));
+process.exitCode = fail ? 1 : 0;
+`, {mode: 0o700});
+  process.env.PATH = fixtureBin;
+  let accountRoutes = {};
+  const google = createModelRouter({
+    readRoutes: async () => accountRoutes,
+    writeRoutes: async value => { accountRoutes = value; },
+    getApiKey: async () => { throw new Error('The CLI route does not use a Jasper API key'); },
+  });
+  const account = { provider: 'gemini-account' };
+  assert.throws(() => normalizeRoute({ ...account, model: 'claude-test' }), /Gemini model/);
+  const saved = await google.save({ component: 'brain', route: account });
+  const provider = saved.providers.find(p => p.id === account.provider);
+  assert.equal(provider.configured, true);
+  assert.equal(provider.vision, false);
+  assert.equal((await google.complete({ component: 'brain', prompt: 'hello' })).text, 'Fixture Gemini reply');
+  assert.match((await google.test({ route: account })).reply, /Fixture Gemini/);
+  await assert.rejects(google.completeIfRouted('brain', {prompt:'simulated logout'}), /sign in with Google/);
+  await assert.rejects(google.save({ component:'vision', route:account }), /image-capable/);
+  await assert.rejects(google.completeIfRouted('brain', {prompt:'image',images:[{mimeType:'image/png',data:'QQ=='}]}), /accepts text/);
+  await fsp.unlink(executable);
+  assert.equal((await google.status()).providers.find(p => p.id === account.provider).configured, false);
+  assert.match((await google.test({route:account})).message, /Install Google Antigravity CLI/);
+} finally {
+  process.env.PATH = previousPath;
+  for (const [name, value] of Object.entries(previousGoogleEnv)) {
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+  await fsp.rm(fixtureBin, {recursive:true,force:true});
+}
+
 console.log(`Model router smoke passed (${Object.keys(MODEL_PROVIDERS).length} providers, ${MODEL_COMPONENT_IDS.length} components).`);
