@@ -97,6 +97,25 @@ try {
   await client.executeLocalAgentAction('set_action_permission', { actions: [{ action: 'send_message', policy: 'disabled' }] }, 5000, { dashboard: true });
   assert.equal(requests[1].headers['X-Jasper-Dashboard'], 'synthetic-dashboard-key-000000000000000000', 'dashboard controls retrieve this launch key through preload');
   console.log('Model calls never carry dashboard authority; desktop controls retrieve the launch key through preload.');
+
+  // A configured Settings connector and an installed desktop app work independently of the Developer API.
+  const waveConnection = { added: true, ready: true };
+  const waveApi = { ready: false };
+  globalThis.fetch = async (_url, init) => {
+    const { action } = JSON.parse(init.body);
+    const result = action === 'runtime_status'
+      ? { runtime: { waveConnection, waveApi, waveDesktopInstalled: true } }
+      : { waveConnection, waveApi, wave: { ready: false } };
+    return Response.json({ ok: true, ...result });
+  };
+  const runtime = await client.executeComputerAction({ action: 'runtime_status' }, addLog);
+  assert.match(runtime, /Wave desktop app installed on this Mac/);
+  assert.match(runtime, /Wave connector in Settings is configured/);
+  assert.match(runtime, /Wave Developer API not configured/);
+  for (const action of ['wave_status', 'wave_api_status']) {
+    assert.match(await client.executeComputerAction({ action }, addLog), /Wave connector in Settings is configured/);
+  }
+
 } finally {
   delete globalThis.window;
   globalThis.fetch = originalFetch;
