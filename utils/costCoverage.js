@@ -56,6 +56,7 @@ export const PROVIDER_PAID_BY = {
   anthropic: 'key',
   'claude-subscription': 'plan',
   'chatgpt-subscription': 'plan',
+  'gemini-account': 'plan',
   gemini: 'key',
   openrouter: 'key',
   groq: 'key',
@@ -68,6 +69,7 @@ export const PROVIDER_PAID_BY = {
 const PLAN_NAMES = {
   'claude-subscription': 'Your Claude plan',
   'chatgpt-subscription': 'Your ChatGPT plan',
+  'gemini-account': 'Your Google account',
 };
 
 const list = value => (Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : []);
