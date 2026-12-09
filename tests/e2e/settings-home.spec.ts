@@ -164,20 +164,26 @@ test('the Costs page lists what the plans cover and prices only the keys', async
 
 test('AI Models offers the ChatGPT plan and a Making pictures box that saves its choices', async ({ page }) => {
   let imagePolicy = 'askEveryTime';
+  let memoryRoute: { provider: string; model: string } | null = null;
   const permissionChanges: any[] = [];
   const sidebar = await openClassicDashboard(page, async prepared => {
     await prepared.addInitScript(() => { localStorage.setItem('jasper-ai-runtime-mode', 'openai'); });
     await prepared.route('http://127.0.0.1:8787/action', async route => {
       const body = route.request().postDataJSON() || {};
-      if (body.action === 'model_routes_status') {
+      if (body.action === 'test_model_route' && body.args.route.provider === 'gemini-account') {
+        return route.fulfill({ json: { ok: true, message: 'Google CLI answered.', reply: 'Jasper is online.' } });
+      }
+      if (body.action === 'model_routes_status' || body.action === 'save_model_routes') {
+        if (body.action === 'save_model_routes') memoryRoute = body.args.route;
         return route.fulfill({ json: {
           ok: true,
           providers: [
             { id: 'openai', label: 'OpenAI', keyProvider: 'openai', configured: true, local: false, vision: true, defaultModel: 'gpt-5.5', suggestions: [] },
             { id: 'chatgpt-subscription', label: 'ChatGPT (your ChatGPT subscription)', keyProvider: null, configured: true, local: true, vision: true, defaultModel: 'default', suggestions: ['default'] },
+            { id: 'gemini-account', label: 'Gemini (your Google CLI login)', keyProvider: null, configured: true, local: true, vision: false, defaultModel: 'gemini-4-neon-medium', suggestions: [] },
             { id: 'gemini', label: 'Google Gemini', keyProvider: 'gemini', configured: false, local: false, vision: true, defaultModel: 'gemini-3.8-flash', suggestions: [] },
           ],
-          components: [{ id: 'memory', label: 'Memory', description: 'Summarizes conversations into long-term memory.', default: 'OpenAI text model', needsVision: false, route: null }],
+          components: [{ id: 'memory', label: 'Memory', description: 'Summarizes conversations into long-term memory.', default: 'OpenAI text model', needsVision: false, route: memoryRoute }],
         } });
       }
       if (body.action === 'list_connectors') {
@@ -197,6 +203,12 @@ test('AI Models offers the ChatGPT plan and a Making pictures box that saves its
 
   // The ChatGPT plan is a choice for each part, with no key needed.
   await expect(page.getByLabel('Memory provider').locator('option', { hasText: 'ChatGPT (your ChatGPT subscription)' })).toHaveText('ChatGPT (your ChatGPT subscription)');
+  await page.getByLabel('Memory provider').selectOption('gemini-account');
+  await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
+  expect(memoryRoute).toEqual({ provider: 'gemini-account', model: 'gemini-4-neon-medium' });
+  await page.locator('#ai-models').getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(page.getByText(/Google CLI answered.*Jasper is online/)).toBeVisible();
+
 
   const box = page.getByTestId('making-pictures');
   await expect(box).toBeVisible();

@@ -34,7 +34,7 @@ function finalResult(stdout) {
 }
 
 export async function answerWithGoogleLogin(route, { system, prompt, images }, timeoutMs) {
-  if (images.length) throw new Error('Google CLI login accepts text. Choose an image-capable provider for Eyes.');
+  if (images.length) throw new Error('Google CLI login accepts text. Choose an image-capable provider for this feature.');
   if (!/^gemini-[\w.-]+$/i.test(route.model)) throw new Error('Choose a Gemini model from agy models.');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'jasper-gemini-'));
   try {

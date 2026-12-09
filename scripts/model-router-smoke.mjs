@@ -332,7 +332,10 @@ assert(Object.keys(MODEL_PROVIDERS).length >= 8);
 // Exercise the same account command and stdin protocol the packaged helper uses.
 const fixtureBin = await fsp.mkdtemp(path.join(os.tmpdir(), 'jasper-agy-fixture-'));
 const previousPath = process.env.PATH;
+const googleKeyNames = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GENAI_USE_VERTEXAI'];
+const previousGoogleEnv = Object.fromEntries(googleKeyNames.map(name => [name, process.env[name]]));
 try {
+  for (const name of googleKeyNames) process.env[name] = 'synthetic-key-isolation-test';
   const executable = path.join(fixtureBin, 'agy');
   await fsp.writeFile(executable, `#!${process.execPath}
 const fs = require('node:fs');
@@ -341,7 +344,7 @@ const args = process.argv.slice(2);
 const turn = JSON.parse(fs.readFileSync(0, 'utf8'));
 assert.equal(turn.event, 'user');
 assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
-assert.equal(process.env.GOOGLE_API_KEY, undefined);
+for (const name of ${JSON.stringify(googleKeyNames)}) assert.equal(process.env[name], undefined);
 assert.deepEqual(fs.readdirSync('.'), []);
 assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-neon-medium');
 assert.ok(args.includes('--disable-slash-commands'));
@@ -374,6 +377,9 @@ process.exitCode = fail ? 1 : 0;
   assert.match((await google.test({route:account})).message, /Install Google Antigravity CLI/);
 } finally {
   process.env.PATH = previousPath;
+  for (const [name, value] of Object.entries(previousGoogleEnv)) {
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
   await fsp.rm(fixtureBin, {recursive:true,force:true});
 }
 
