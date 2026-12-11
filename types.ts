@@ -387,6 +387,7 @@ export enum ToolName {
   GENERATE_IMAGE = 'generateImage',
   CREATE_FILE = 'createFile',
   SAVE_ASSET = 'saveCurrentAsset',
+  DASHBOARD = 'dashboard',
   MAC_CONTROL = 'macControl',
   USE_CONNECTOR = 'useConnector',
   WORK_BRAIN = 'workBrain',

@@ -176,3 +176,60 @@ try {
   assert(findPrivateMarkers(longRun, fake).includes('personal email marker'));
   assert(Date.now() - startedAt < 5000, 'long unbroken text scans in linear time');
 }
+
+// The owner's Work Brain (people, organisations, projects, ideas, meetings,
+// facts and to-dos) never ships in a release or the public source copy.
+{
+  const { loadWorkBrainPhrases, createWorkBrainScanner, isWorkBrainExempt, defaultWorkBrainRoots } = await import('./work-brain-release-guard.mjs');
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-wb-guard-'));
+  const home = path.join(dir, 'home');
+  await fs.mkdir(path.join(home, '.jasper'), { recursive: true });
+  await fs.writeFile(path.join(home, '.jasper', 'config.json'), JSON.stringify({ storageRoot: path.join(dir, 'moved vault') }));
+  const defaults = defaultWorkBrainRoots({ HOME: home, JASPER_MEMORY_ROOT: path.join(dir, 'env root') }, home);
+  for (const expected of [
+    path.join(home, 'Library', 'Application Support', 'Jasper Alpha', 'storage', 'Work Brain', 'db', 'graph'),
+    path.join(home, 'Documents', 'JASPER', 'Work Brain', 'db', 'graph'),
+    path.join(dir, 'env root', 'Work Brain', 'db', 'graph'),
+    path.join(dir, 'moved vault', 'Work Brain', 'db', 'graph'),
+  ]) assert(defaults.includes(expected), 'looks for the Work Brain in ' + expected);
+  try {
+    const graph = path.join(dir, 'Work Brain', 'db', 'graph');
+    await fs.mkdir(graph, { recursive: true });
+    const items = obj => JSON.stringify({ kind: 'x', items: obj });
+    await fs.writeFile(path.join(graph, 'n-0001.json'), items({
+      a: { type: 'person', label: 'Jordan Quill', aliases: ['J. Quill'] },
+      b: { type: 'org', label: 'Acme Widget Works' },
+      c: { type: 'platform', label: 'Microsoft Teams' },
+      d: { type: 'project', label: 'knowledge graph' },
+      e: { type: 'source', label: 'Speaker 1' },
+      f: { type: 'feature', label: 'Habit Coach' },
+      g: { type: 'person', label: 'Quill' },
+    }));
+    await fs.writeFile(path.join(graph, 't-0001.json'), items({ t: { text: 'Send the Q3 budget to Jordan' } }));
+    await fs.writeFile(path.join(graph, 'e-0001.json'), items({ e: { s: 'a', t: 'b', label: 'works at' } }));
+    await fs.writeFile(path.join(graph, 'broken.json'), '{not json');
+    const { phrases, roots } = loadWorkBrainPhrases({ roots: [graph, path.join(dir, 'missing')] });
+    assert.deepEqual(roots, [graph], 'only Work Brain folders that exist are read');
+    for (const kept of ['Jordan Quill', 'Acme Widget Works', 'Send the Q3 budget to Jordan']) assert(phrases.has(kept), kept);
+    for (const skipped of ['Microsoft Teams', 'knowledge graph', 'Speaker 1', 'Habit Coach', 'Quill', 'works at']) {
+      assert(!phrases.has(skipped), 'skips platforms, features, relationship labels, single words and generic phrases: ' + skipped);
+    }
+    const scan = createWorkBrainScanner(phrases);
+    assert.deepEqual(scan('Jasper uses Microsoft Teams and a knowledge graph.'), []);
+    const hits = scan('// Example: “Jordan Quill” at Acme Widget Works');
+    assert.equal(hits.length, 2);
+    assert(hits.every(hint => !hint.includes('Jordan') && !hint.includes('Acme')), 'findings never print the phrase itself');
+    assert.deepEqual(scan('jordan quill'), [], 'names match as written');
+    assert.deepEqual(createWorkBrainScanner(new Set())('Jordan Quill'), [], 'a Mac without a Work Brain finds nothing');
+    assert(isWorkBrainExempt('LICENSE') && isWorkBrainExempt('licenses/LICENSES.chromium.html') && !isWorkBrainExempt('server/localAgent.mjs'));
+    const big = `${'word '.repeat(400000)}Acme Widget Works`;
+    const startedAt = Date.now();
+    assert.equal(scan(big).length, 1);
+    assert(Date.now() - startedAt < 5000, 'large files scan quickly');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}

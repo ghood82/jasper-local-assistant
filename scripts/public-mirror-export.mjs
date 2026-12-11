@@ -17,6 +17,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { findPrivateMarkers } from './private-release-markers.mjs';
+import { createWorkBrainScanner, isWorkBrainExempt, loadWorkBrainPhrases } from './work-brain-release-guard.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -92,6 +93,10 @@ function checkUntrackedPaths(out, files) {
 
 function validateSnapshot(snapshot) {
   const format = git(snapshot, ['rev-parse', '--show-object-format']).trim();
+  // The owner's Work Brain stays on this Mac: none of its people, projects or to-dos may be exported.
+  const workBrain = loadWorkBrainPhrases();
+  const findWorkBrain = createWorkBrainScanner(workBrain.phrases);
+  console.log(workBrain.roots.length ? `Work Brain check: ${workBrain.phrases.size} phrases from this Mac's Work Brain.` : 'Work Brain check: no Work Brain on this Mac.');
   const index = git(snapshot, ['ls-files', '--stage', '-z'], { maxBuffer: 64 * 1024 * 1024 });
   const files = [];
   for (const entry of index.split('\0').filter(Boolean)) {
@@ -122,8 +127,11 @@ function validateSnapshot(snapshot) {
       continue;
     }
     if (buffer.subarray(0, 8192).includes(0)) continue;
-    const kinds = findPrivateMarkers(buffer.toString('utf8'));
+    const text = buffer.toString('utf8');
+    const kinds = findPrivateMarkers(text);
     if (kinds.length) throw new Error(kinds.join(', ') + ': ' + file);
+    const workBrainHits = isWorkBrainExempt(file) ? [] : findWorkBrain(text);
+    if (workBrainHits.length) throw new Error('Work Brain content (' + workBrainHits.join(', ') + '): ' + file);
   }
   // The scanner prints matching source lines. Never forward its output to release logs.
   const scan = spawnSync(path.join(projectRoot, '.dev/bin/dev-secret-scan'),

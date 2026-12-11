@@ -67,12 +67,16 @@ function fixture() {
     clearThinkingCue: noop, hybridBrainTimerRef: ref(null), hybridBrainBufferRef: ref(''), hybridBrainPendingRef: ref(''),
     hybridBrainCurrentRequestRef: ref(''), stopMorningIntroAudio: noop, isVisionActiveRef: ref(false),
     cameraAttemptRef: ref(0), cameraPendingAttemptRef: ref(null), cameraStreamRef: ref(null), pendingCameraStreamRef: ref(null),
+    activeCameraSession: ref(''), cameraExpiry: ref(undefined), setTimeout, clearTimeout,
+    runPermissionedAction: async action => { assert.equal(action, 'start_vision_session'); return { visionSession: { id: 'approved-camera' } }; },
+    executeLocalAgentAction: async (action, args) => { assert.equal(action, 'stop_vision_session'); assert.ok(args.sessionId); },
     videoRef: ref(null), hiddenCameraVideoRef: ref(null), visionSnapshotCacheRef: ref(null), visualDataRef: ref({ type: 'none' }),
     cameraDiagnosticState: () => 'fixture', setLastVisionFrame: value => frames.push(value), setIsVisionActive: value => cameraStates.push(value),
     jasperAudioLevelRef: ref(0), setAudioLevel: noop, voiceDiagnosticSnapshot: () => 'fixture',
     window: { clearInterval: noop, clearTimeout: noop, setInterval: () => 1, localStorage: { removeItem: () => releases.push('storage') } },
     readVoiceSessionLock: () => ({ ownerId: 'fixture-owner' }),
   };
+  ctx.endCameraSession = load('endCameraSession', ctx);
   ctx.stopCamera = load('stopCamera', ctx);
   ctx.releaseVoiceSessionLock = load('releaseVoiceSessionLock', ctx);
   ctx.acquireVoiceSessionLock = mode => { ctx.voiceSessionAttemptRef.current++; ctx.voiceSessionLockHeldRef.current=true; ctx.voiceSessionLockModeRef.current=mode; return true; };
@@ -148,6 +152,27 @@ for (const state of [State.CONNECTED, State.CONNECTING]) {
   assert.equal(f.releases.length, 0, 'late failed-session cleanup cannot release the newer voice lease');
 }
 
+// A declined approval, or a cancelled approval that arrives late, must never open the camera.
+for (const cancelled of [false, true]) {
+  const f = fixture(), approval = pending(), stopped = [];
+  let cameraReads = 0;
+  Object.assign(f.ctx, { performance, cameraFailureRef: ref(''), runPermissionedAction: () => approval.promise,
+    executeLocalAgentAction: async (_action, { sessionId }) => stopped.push(sessionId),
+    navigator: { mediaDevices: { getUserMedia: () => { cameraReads++; } } },
+  });
+  f.ctx.endCameraSession = load('endCameraSession', f.ctx);
+  const starting = load('startCamera', f.ctx)();
+  if (cancelled) {
+    f.ctx.stopCamera();
+    approval.resolve({ visionSession: { id: 'cancelled-session' } });
+  } else {
+    approval.reject(new Error('Camera access denied'));
+  }
+  assert.equal(await starting, false);
+  assert.equal(cameraReads, 0);
+  assert.deepEqual(stopped, cancelled ? ['cancelled-session'] : []);
+}
+
 for (const outcome of ['resolve', 'reject']) {
   const f = fixture(), oldCamera = pending(), newCamera = pending(), cleanup = pending(), attachments = [];
   const oldMedia = cameraMedia(), newMedia = cameraMedia(); let requests = 0;
@@ -157,10 +182,11 @@ for (const outcome of ['resolve', 'reject']) {
   f.ctx.serviceRef.current.disconnect = () => cleanup.promise;
   f.ctx.acquireVoiceSessionLock('active'); f.ctx.connectionStateRef.current = State.CONNECTED;
   const startCamera = load('startCamera', f.ctx);
-  const old = startCamera(); assert.equal(requests, 1);
+  const old = startCamera(); await until(() => requests === 1);
   const stopping = load('disconnectJarvis', f.ctx)('Stop during pending camera');
   assert.equal(f.ctx.cameraPendingAttemptRef.current, null); assert.deepEqual(f.videoStops, ['stop']);
   const current = startCamera(), cameraEpoch = f.ctx.cameraAttemptRef.current;
+  await until(() => requests === 2);
   f.ctx.acquireVoiceSessionLock('new owner');
   const voiceEpoch = f.ctx.voiceSessionAttemptRef.current;
   if (outcome === 'resolve') oldCamera.resolve(oldMedia.stream); else oldCamera.reject(new Error('late camera denial'));

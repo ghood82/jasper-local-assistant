@@ -2182,7 +2182,7 @@ end tell
   async function listLifelogSessions(args = {}) {
     const sessions = await readJson(files.lifelogSessions, []);
     const limit = clampNumber(args.limit, 1, 100, 20);
-    return { ok: true, message: `Found ${Math.min(sessions.length, limit)} lifelog session${sessions.length === 1 ? '' : 's'}.`, lifelogSessions: sessions.slice(0, limit) };
+    return { ok: true, message: `Found ${Math.min(sessions.length, limit)} lifelog session${sessions.length === 1 ? '' : 's'}.`, activeCount: sessions.filter(session => session.status === 'active').length, lifelogSessions: sessions.slice(0, limit) };
   }
 
   async function exportLifelogSession(args = {}) {
@@ -3100,6 +3100,10 @@ end tell
       connectors: connectors.connectors,
       auditEvents: audit.auditEvents,
       activeVisionSessions: vision.active,
+      backgroundCapture: {
+        activeLifelogs: lifelog.activeCount,
+        teaching: Boolean(workflows.activeRecording),
+      },
       workflowTemplates: workflows.workflowTemplates,
       lifelogSessions: lifelog.lifelogSessions,
       localData: {

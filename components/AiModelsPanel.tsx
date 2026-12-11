@@ -1,3 +1,4 @@
+import { CLI_CHECKED_EVENT } from '../utils/setupCliConsent';
 import React, { useCallback, useEffect, useState } from 'react';
 import { executeLocalAgentAction } from '../utils/computerAgent';
 import { friendlyAgentError } from '../utils/macControl';
@@ -92,7 +93,7 @@ export function AiModelsPanel({ onUseCliVoice }: { onUseCliVoice: (access: Voice
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); window.addEventListener(CLI_CHECKED_EVENT, load); return () => window.removeEventListener(CLI_CHECKED_EVENT, load); }, [load]);
 
   const providerById = (id: string) => status?.providers.find(provider => provider.id === id);
 

@@ -67,7 +67,7 @@ export const isSettingsView = (value: DashboardViewId): boolean =>
 const viewSearchTerms: Record<DashboardViewId, string[]> = {
   overview: ['overview', 'home', 'summary', 'dashboard'],
   calendar: ['calendar', 'schedule', 'agenda', 'event', 'meeting'],
-  tasks: ['task', 'todo', 'to-do', 'reminder'],
+  tasks: ['habit coach', 'habits', 'task', 'todo', 'to-do', 'reminder'],
   inbox: ['inbox', 'email', 'mail', 'gmail'],
   display: ['display', 'viewport', 'screen', 'map', 'memory', 'image', 'youtube'],
   vision: ['vision', 'camera', 'photo', 'snapshot'],

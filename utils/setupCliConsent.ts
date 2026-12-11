@@ -10,11 +10,19 @@ async function request(payload: Record<string, unknown>) {
   return result;
 }
 
-export async function confirmSetupCliCheck(confirm: (message: string) => Promise<boolean>, perform: <T extends { ok?: boolean; message?: string }>(operation: () => Promise<T>, message: string) => Promise<T>) {
-  const prepared = await request({ operation: 'prepare' });
+export async function confirmSetupCliCheck(confirm: (message: string) => Promise<boolean>, perform: <T extends { ok?: boolean; message?: string }>(operation: () => Promise<T>, message: string) => Promise<T>, remember = false) {
+  const prepared = await request({ operation: 'prepare', remember });
   const accepted = await confirm(prepared.preview);
   if (!accepted) return { ...await request({ operation: 'cancel', token: prepared.token }), cancelled: true };
   return perform(() => request({ operation: 'commit', token: prepared.token }), 'CLI login check finished.');
+}
+
+export const cliCheckPreference = () => request({ operation: 'preference' });
+export const disableAutoCliChecks = () => request({ operation: 'disable' });
+export const CLI_CHECKED_EVENT = 'jasper-cli-logins-checked';
+export async function refreshAutomaticCliChecks() {
+  const result = await request({ operation: 'automatic' });
+  if (result.refreshed) window.dispatchEvent(new Event(CLI_CHECKED_EVENT));
 }
 
 export type VoiceAccess = { openai: boolean; gemini: boolean; elevenlabs: boolean };

@@ -33,7 +33,7 @@ try {
     use: { baseURL: `http://127.0.0.1:${address.port}`, browserName: 'chromium', serviceWorkers: 'block', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   })};\n`);
   const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'CI'].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-  child = spawn(process.execPath, [path.join(root, 'node_modules/@playwright/test/cli.js'), 'test', 'ux-lifecycle.spec.ts', 'notifications.spec.ts', 'transcript-panel.spec.ts', 'admin-controls-permissions.spec.ts', '--config', config], { cwd: root, env, stdio: 'inherit' });
+  child = spawn(process.execPath, [path.join(root, 'node_modules/@playwright/test/cli.js'), 'test', 'ux-lifecycle.spec.ts', 'notifications.spec.ts', 'transcript-panel.spec.ts', 'admin-controls-permissions.spec.ts', 'desktop-controls.spec.ts', '--config', config], { cwd: root, env, stdio: 'inherit' });
   timer = setTimeout(() => { console.error('UX browser validation exceeded 600 seconds.'); child.kill('SIGKILL'); }, 600_000);
   process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)); });
 } finally {

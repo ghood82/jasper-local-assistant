@@ -1,3 +1,4 @@
+import { listenForChosenDocuments } from './files/chosenDocuments.mjs';
 import { createMemoryConnectorConsent, readConnectorConsentBody } from './memory/connectorConsent.mjs';
 import { createSetupCliConsent, isSetupConsentRequest, readSetupConsentBody } from './setupCliConsent.mjs';
 import { execFile, spawn as spawnProcess } from 'node:child_process';
@@ -86,6 +87,7 @@ import {
   waveStartRecording,
 } from './orchestration/waveDesktopClient.mjs';
 import { createNotificationCenter } from './notifications/notificationCenter.mjs';
+import { createHabitCoach } from './proactive/habitCoach.mjs';
 import { createProactiveWatch, parseDockBadge } from './proactive/proactiveWatch.mjs';
 import { createHomeIntercomGateway } from './homeIntercomGateway.mjs';
 import { createReminderDelivery } from './reminderDelivery.mjs';
@@ -130,7 +132,7 @@ import {
 } from '../utils/morningBriefing.js';
 import { getHudHeadlines } from './hudHeadlines.mjs';
 import { buildWebSearchRequest, isUnsupportedReasoningError, normalizeWebSearchQuery, readWebSearchResponse } from './openAIWebSearch.mjs';
-import { searchCliReferences } from './cliReferenceSearch.mjs';
+import { backupSearchRoute, searchCliReferences } from './cliReferenceSearch.mjs';
 import { runClaudeWebSearch } from './claudeWebSearch.mjs';
 import { normalizeVisionImages } from '../utils/visionFallback.js';
 import releaseIdentity from '../desktop/releaseIdentity.cjs';
@@ -302,6 +304,7 @@ const TERMINAL_COMMANDS_LOG = path.join(AUTONOMY_LOGS_DIR, 'terminal-commands.js
 const AUTONOMY_JOBS_INDEX = path.join(AUTONOMY_DIR, 'jobs.json');
 const WORKFLOW_JOBS_INDEX = path.join(AUTONOMY_DIR, 'workflow-jobs.json');
 const NOTIFICATIONS_INDEX = path.join(AUTONOMY_DIR, 'notifications.json');
+const HABIT_COACH_STATE = path.join(AUTONOMY_DIR, 'habit-coach.json');
 const PROACTIVE_WATCH_STATE = path.join(AUTONOMY_DIR, 'proactive-watch.json');
 const WORKFLOW_LOGS_DIR = path.join(AUTONOMY_LOGS_DIR, 'workflows');
 const GENERATED_APP_SCREENSHOTS_DIR = path.join(AUTONOMY_DIR, 'screenshots', 'generated-apps');
@@ -560,8 +563,9 @@ const MACOS_CALENDAR_LOOKAHEAD_DAYS = Number(process.env.JASPER_MACOS_CALENDAR_L
 const MACOS_CALENDAR_MAX_LOOKAHEAD_DAYS = 90;
 const MACOS_CALENDAR_SCRIPT_TIMEOUT_MS = Number(process.env.JASPER_MACOS_CALENDAR_TIMEOUT_MS || 45000);
 const MACOS_CALENDAR_JXA_TIMEOUT_MS = Number(process.env.JASPER_MACOS_CALENDAR_JXA_TIMEOUT_MS || 15000);
-const MACOS_CALENDAR_JXA_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.JASPER_MACOS_CALENDAR_JXA_CONCURRENCY || 1)));
-const MACOS_CALENDAR_DEFAULT_SCAN_LIMIT = Math.max(1, Math.min(25, Number(process.env.JASPER_MACOS_CALENDAR_DEFAULT_SCAN_LIMIT || 8)));
+const MACOS_CALENDAR_JXA_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.JASPER_MACOS_CALENDAR_JXA_CONCURRENCY || 3)));
+const MACOS_CALENDAR_DEFAULT_SCAN_LIMIT = Number(process.env.JASPER_MACOS_CALENDAR_DEFAULT_SCAN_LIMIT) > 0
+  ? Math.floor(Number(process.env.JASPER_MACOS_CALENDAR_DEFAULT_SCAN_LIMIT)) : Infinity;
 const MACOS_CALENDAR_DEFAULT_SCAN_BUDGET_MS = Number(process.env.JASPER_MACOS_CALENDAR_DEFAULT_SCAN_BUDGET_MS || 22000);
 const MACOS_CALENDAR_PROVIDER = String(process.env.JASPER_MACOS_CALENDAR_PROVIDER || 'automation').toLowerCase();
 const HOMEKIT_CONTROLLER_APP_PATH = expandHome(process.env.JASPER_HOMEKIT_CONTROLLER_APP_PATH || '/Applications/ControllerForHomeKit.app');
@@ -574,7 +578,7 @@ const HOMEKIT_THERMOSTAT_SHORTCUT_NAME = process.env.JASPER_THERMOSTAT_SHORTCUT_
 const HOMEKIT_THERMOSTAT_MIN_F = Number(process.env.JASPER_THERMOSTAT_MIN_F || 55);
 const HOMEKIT_THERMOSTAT_MAX_F = Number(process.env.JASPER_THERMOSTAT_MAX_F || 80);
 const HOMEKIT_THERMOSTAT_TIMEOUT_MS = Number(process.env.JASPER_THERMOSTAT_TIMEOUT_MS || 30000);
-const MACOS_CALENDAR_DEFAULT_NAMES = String(process.env.JASPER_MACOS_CALENDAR_DEFAULT_NAMES || 'iCloud')
+const MACOS_CALENDAR_DEFAULT_NAMES = String(process.env.JASPER_MACOS_CALENDAR_DEFAULT_NAMES || '')
   .split(',')
   .map(value => value.trim())
   .filter(Boolean);
@@ -673,6 +677,7 @@ let managedDevProcess = null;
 let managedUiProcess = null;
 let shutdownStarted = false;
 let reminderCheckTimer = null;
+let habitRetentionTimer = null;
 let proactiveWatchFirstCheck = null;
 let connectorRecheckTimer = null;
 const CONNECTOR_RECHECK_DELAY_MS = 5 * 1000;
@@ -1212,7 +1217,7 @@ const capabilities = [
   },
   {
     action: 'proactive_watch',
-    description: 'Jasper\'s background watch of the Mac Calendar, Gmail, text messages, Wave meetings and the Teams unread number. command: status (what is watched, how often, last checks), on, off, or check_now; optional source: calendar, email, messages, wave or teams to turn just one on or off. Alerts for every new text from a person, more unread in Teams, clashes and last-minute calendar changes, emails needing a reply or with a deadline, the reply the user was waiting for, wins, and new Wave action items.',
+    description: 'Jasper\'s background watch of the Mac Calendar, Gmail, text messages, Wave meetings and the Teams unread number. command: status (what is watched, how often, last checks), on, off, or check_now; optional source: calendar, email, messages, wave or teams to turn just one on or off. Alerts for every new text from a person, more unread in Teams, upcoming timed events in the next ten minutes, clashes and last-minute calendar changes, emails needing a reply or with a deadline, the reply the user was waiting for, wins, and new Wave action items.',
     examples: ['What are you watching for me?', 'Stop watching my texts', 'Check my calendar and email now'],
   },
   {
@@ -1993,7 +1998,7 @@ const capabilities = [
   {
     action: 'list_files',
     description: 'List a folder, or find files by name, in Downloads, Documents and Desktop.',
-    examples: ['What is in my Downloads folder', 'Find the Alan Campbell scope draft'],
+    examples: ['What is in my Downloads folder', 'Find the Jordan Lee scope draft'],
   },
   {
     action: 'read_file',
@@ -2143,7 +2148,7 @@ function warnAuditRecordFailure(error) {
   console.warn(`JASPER audit event was not recorded (${safeActionLabel(error?.code || 'unknown_error')}).`);
 }
 
-function getRequestBody(req) {
+function getRequestBody(req, maxBytes = 80_000_000) {
   return new Promise((resolve, reject) => {
     // Collect raw buffers and decode once at the end: decoding per-chunk
     // corrupts any multi-byte UTF-8 sequence that spans a chunk boundary.
@@ -2152,7 +2157,7 @@ function getRequestBody(req) {
     req.on('data', chunk => {
       chunks.push(chunk);
       totalBytes += chunk.length;
-      if (totalBytes > 80_000_000) {
+      if (totalBytes > maxBytes) {
         req.destroy();
         reject(new Error('Request body too large'));
       }
@@ -2844,7 +2849,7 @@ function localDataResetTargetDefinitions() {
     {
       id: 'runtime_state',
       label: 'Runtime logs, jobs, policies, and diagnostics',
-      description: 'Local-agent logs, workflow jobs, action policies, audit events, support bundles, screenshots, proactive watch settings and history, and temporary runtime state.',
+      description: 'Local-agent logs, workflow jobs, action policies, audit events, support bundles, screenshots, proactive watch and Habit Coach settings and history, and temporary runtime state.',
       defaultSelected: true,
       paths: [
         AUTONOMY_JOBS_DIR,
@@ -2854,6 +2859,7 @@ function localDataResetTargetDefinitions() {
         WORKFLOW_JOBS_INDEX,
         NOTIFICATIONS_INDEX,
         PROACTIVE_WATCH_STATE,
+        HABIT_COACH_STATE,
         TERMINAL_COMMANDS_LOG,
         path.join(AUTONOMY_DIR, 'competitive-expansion'),
         path.join(AUTONOMY_DIR, 'screenshots'),
@@ -3123,9 +3129,9 @@ async function resetLocalData(args = {}) {
       }
     }
     for (const filePath of target.paths || []) {
-      const moved = filePath === PROACTIVE_WATCH_STATE
-        ? await proactiveWatch.archiveForReset(file => movePathToArchive(file, archivePath))
-        : await movePathToArchive(filePath, archivePath);
+      const store = filePath === PROACTIVE_WATCH_STATE ? proactiveWatch : filePath === HABIT_COACH_STATE ? habitCoach : null;
+      const archive = file => movePathToArchive(file, archivePath);
+      const moved = store ? await store.archiveForReset(archive) : await archive(filePath);
       archived.push({ targetId: target.id, ...moved });
     }
   }
@@ -3255,7 +3261,7 @@ function macOSCalendarAccessError(error) {
   const stderr = String(error?.stderr || '').trim();
   const message = stderr || (error instanceof Error ? error.message : String(error));
   if (/not authorized|not permitted|automation|privacy|access/i.test(message)) {
-    return `${message} Allow Jasper's local agent, Terminal, or osascript to control Calendar in macOS System Settings > Privacy & Security > Automation.`;
+    return `${message} Allow Jasper to control Calendar in System Settings > Privacy & Security > Automation.`;
   }
   return message;
 }
@@ -3521,19 +3527,9 @@ function defaultMacOSCalendarScan(calendars) {
     return selectMacOSCalendars(calendars, { calendarNames: MACOS_CALENDAR_DEFAULT_NAMES });
   }
 
-  const seenNames = new Set();
-  const selected = [];
-  for (const item of calendars
-    .map(calendar => ({ calendar, score: defaultMacOSCalendarScore(calendar) }))
-    .filter(item => item.score >= 0)
-    .sort((a, b) => b.score - a.score)) {
-    const nameKey = String(item.calendar?.name || '').toLowerCase();
-    if (seenNames.has(nameKey)) continue;
-    seenNames.add(nameKey);
-    selected.push(item.calendar);
-    if (selected.length >= MACOS_CALENDAR_DEFAULT_SCAN_LIMIT) break;
-  }
-  return selected;
+  // Calendar titles can repeat across accounts. Rank the inventory for slow
+  // reads, but keep each calendar returned by Calendar.app.
+  return [...calendars].sort((a, b) => defaultMacOSCalendarScore(b) - defaultMacOSCalendarScore(a));
 }
 
 async function mapWithConcurrency(items, concurrency, mapper) {
@@ -3566,8 +3562,10 @@ async function readMacOSCalendarEventsForJxaCalendar(calendar, args = {}, timeou
     const calendar = app.calendars()[args.index];
     const start = new Date(args.timeMin);
     const end = new Date(args.timeMax);
-    const startFloor = new Date(start.getTime() - 60000);
-    const matches = calendar.events.whose({ startDate: { _greaterThan: startFloor, _lessThan: end } })();
+    const matches = calendar.events.whose({ _and: [
+      { startDate: { _lessThan: end } },
+      { endDate: { _greaterThan: start } }
+    ] })();
     const events = matches.slice(0, args.limit).map((event, eventIndex) => {
       const startDate = event.startDate();
       let endDate = startDate;
@@ -3595,37 +3593,20 @@ async function readMacOSCalendarEventsForJxaCalendar(calendar, args = {}, timeou
   `, timeoutMs);
 }
 
-async function readDefaultMacOSCalendarEvents(selectedCalendars, args = {}) {
-  const results = [];
-  const deadline = Date.now() + MACOS_CALENDAR_DEFAULT_SCAN_BUDGET_MS;
-
-  for (const calendar of selectedCalendars) {
+async function scanMacOSCalendars(calendars, args, deadline = Infinity) {
+  return mapWithConcurrency(calendars, MACOS_CALENDAR_JXA_CONCURRENCY, async calendar => {
     const remainingMs = deadline - Date.now();
     if (remainingMs < 750) {
-      results.push({
-        ok: false,
-        skipped: true,
-        calendarId: calendar.id,
-        calendarName: calendar.name,
-        error: 'Skipped because the Mac calendar scan reached its time budget.',
-      });
-      continue;
+      return { ok: false, calendarId: calendar.id, skipped: true, error: 'The calendar scan reached its time budget.' };
     }
-
     try {
-      const timeoutMs = Math.max(750, Math.min(MACOS_CALENDAR_JXA_TIMEOUT_MS, remainingMs));
-      results.push(await readMacOSCalendarEventsForJxaCalendar(calendar, args, timeoutMs));
+      return await readMacOSCalendarEventsForJxaCalendar(calendar, args, Math.min(remainingMs, MACOS_CALENDAR_JXA_TIMEOUT_MS));
     } catch (error) {
-      results.push({
-        ok: false,
-        calendarId: calendar.id,
-        calendarName: calendar.name,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // execFile's default message includes the entire script and its payload.
+      const detail = error?.killed ? 'Calendar.app timed out.' : String(error?.stderr || 'Calendar.app could not read this calendar.').trim();
+      return { ok: false, calendarId: calendar.id, error: detail };
     }
-  }
-
-  return results;
+  });
 }
 
 async function readMacOSCalendarEventsViaJxa(args = {}) {
@@ -3643,21 +3624,18 @@ async function readMacOSCalendarEventsViaJxa(args = {}) {
     : defaultMacOSCalendarScan(calendars);
   const perCalendarLimit = Math.max(1, Math.min(100, Number(args.limit || 25)));
   const eventArgs = { ...args, limit: perCalendarLimit };
-  const results = hasExplicitSelection
-    ? await mapWithConcurrency(selectedCalendars, MACOS_CALENDAR_JXA_CONCURRENCY, async calendar => {
-      try {
-        return await readMacOSCalendarEventsForJxaCalendar(calendar, eventArgs);
-      } catch (error) {
-        return {
-          ok: false,
-          calendarId: calendar.id,
-          calendarName: calendar.name,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    })
-    : await readDefaultMacOSCalendarEvents(selectedCalendars, eventArgs);
+  const scan = hasExplicitSelection ? selectedCalendars : selectedCalendars.slice(0, MACOS_CALENDAR_DEFAULT_SCAN_LIMIT);
+  const deadline = hasExplicitSelection ? Infinity : Date.now() + MACOS_CALENDAR_DEFAULT_SCAN_BUDGET_MS;
+  const results = await scanMacOSCalendars(scan, eventArgs, deadline);
   const failedCalendars = results.filter(result => result?.ok === false);
+  const unreadCalendarCount = selectedCalendars.length - scan.length + failedCalendars.length;
+  if (calendars.length && !selectedCalendars.length) {
+    return { ok: false, provider: 'calendar-app-automation', error: 'None of the requested calendars matched the calendars on this Mac.' };
+  }
+  if (scan.length && failedCalendars.length === scan.length) {
+    const reason = failedCalendars.find(result => !result.skipped)?.error || failedCalendars[0].error;
+    return { ok: false, provider: 'calendar-app-automation', error: `Could not read events from any selected Mac calendar. ${reason}` };
+  }
   const events = results
     .flatMap(result => Array.isArray(result?.events) ? result.events : [])
     .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime())
@@ -3665,10 +3643,11 @@ async function readMacOSCalendarEventsViaJxa(args = {}) {
   return {
     ok: true,
     provider: 'calendar-app-automation',
-    partial: failedCalendars.length > 0,
+    partial: unreadCalendarCount > 0,
+    unreadCalendarCount,
     failedCalendars,
     calendars,
-    selectedCalendarCount: selectedCalendars.length,
+    selectedCalendarCount: scan.length - failedCalendars.length,
     skippedCalendarCount: Math.max(0, calendars.length - selectedCalendars.length),
     requestedCalendarNames,
     missingCalendarNames: missingMacOSCalendarNames(calendars, requestedCalendarNames),
@@ -3715,7 +3694,7 @@ function macOSCalendarWriteSelector(args = {}) {
     };
   }
 
-  const defaultName = String(process.env.JASPER_MACOS_CALENDAR_WRITE_DEFAULT_NAME || MACOS_CALENDAR_DEFAULT_NAMES[0] || '').trim();
+  const defaultName = String(process.env.JASPER_MACOS_CALENDAR_WRITE_DEFAULT_NAME || MACOS_CALENDAR_DEFAULT_NAMES[0] || 'iCloud').trim();
   return {
     explicit: false,
     calendarIds: [],
@@ -3865,9 +3844,16 @@ async function createMacOSCalendarEventViaJxa(args = {}) {
 }
 
 async function runMacOSCalendarAutomationFallback(mode, args = {}) {
-  if (mode === 'list') return listMacOSCalendarsViaJxa();
-  if (mode === 'create') return createMacOSCalendarEventViaJxa(args);
-  return readMacOSCalendarEventsViaJxa(args);
+  try {
+    if (mode === 'list') return await listMacOSCalendarsViaJxa();
+    if (mode === 'create') return await createMacOSCalendarEventViaJxa(args);
+    return await readMacOSCalendarEventsViaJxa(args);
+  } catch (error) {
+    if (error?.stderr && /not authorized|not permitted|-1743/i.test(error.stderr)) {
+      throw new Error(macOSCalendarAccessError(error));
+    }
+    throw error;
+  }
 }
 
 async function runMacOSCalendarScript(mode, args = {}) {
@@ -4321,6 +4307,10 @@ async function restartManagedDevServer(job) {
 async function runSelfModify(args = {}) {
   const action = String(args.action || 'status').trim();
   if (action === 'status') return getSelfModifyStatus();
+  if (process.env.JASPER_PACKAGED_APP === '1') return {
+    ok: false, status: 'source_checkout_required',
+    message: 'Source repair requires a development checkout. The installed app can check and recover its helper in Mac permissions.',
+  };
 
   const job = {
     ok: false,
@@ -4459,6 +4449,7 @@ async function getSelfModifyStatus() {
   const latestJob = latestAutonomyJob();
   return {
     ok: true,
+    repairMode: process.env.JASPER_PACKAGED_APP === '1' ? 'helper-recovery' : 'source',
     message: latestJob ? `Latest autonomy job: ${latestJob.status}` : 'No autonomy jobs yet.',
     latestJob: publicAutonomyJob(latestJob),
     jobs: [...autonomyJobs.values()].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 8).map(publicAutonomyJob),
@@ -10627,7 +10618,11 @@ async function readMacOSCalendarEvents(args = {}) {
     timeMax: timeMax.toISOString(),
     limit,
   });
-  if (result.ok === false) return { ok: false, message: macOSCalendarPermissionGuidance(macOSCalendarResultError(result)) };
+  if (result.ok === false) {
+    const detail = macOSCalendarResultError(result);
+    return { ok: false, message: result.provider === 'calendar-app-automation'
+      ? macOSCalendarAccessError(new Error(detail)) : macOSCalendarPermissionGuidance(detail) };
+  }
 
   const calendars = Array.isArray(result.calendars) ? result.calendars : [];
   const calendarCount = Number.isFinite(Number(result.selectedCalendarCount))
@@ -10658,6 +10653,7 @@ async function readMacOSCalendarEvents(args = {}) {
     requestedCalendarNames: Array.isArray(result.requestedCalendarNames) ? result.requestedCalendarNames : [],
     missingCalendarNames: Array.isArray(result.missingCalendarNames) ? result.missingCalendarNames : [],
     partial: Boolean(result.partial),
+    unreadCalendarCount: Number(result.unreadCalendarCount || 0),
     failedCalendars: Array.isArray(result.failedCalendars) ? result.failedCalendars : [],
     defaultFiltered: Boolean(result.defaultFiltered),
     timeMin: timeMin.toISOString(),
@@ -11297,6 +11293,10 @@ async function imageDimensions(filePath) {
 async function captureScreens(args = {}) {
   const maxDisplays = clampNumber(args.maxDisplays, 1, 6, SCREEN_CAPTURE_MAX_DISPLAYS);
   const maxEdge = clampNumber(args.maxEdge, 720, 2400, SCREEN_CAPTURE_MAX_EDGE);
+  if (process.env.JASPER_DESKTOP_SCREEN_CHANNEL === '1' && typeof process.send === 'function') {
+    const { default: snapshots } = await import('../desktop/screenSnapshots.cjs');
+    return snapshots.requestScreenSnapshot(process, { maxDisplays, maxEdge }, crypto.randomUUID());
+  }
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jasper-screens-'));
   const capturedAt = new Date().toISOString();
   const capturePaths = Array.from({ length: maxDisplays }, (_, index) => path.join(tempDir, `monitor-${index + 1}.jpg`));
@@ -11449,7 +11449,9 @@ async function openAIWebSearch(args = {}) {
   const query = normalizeWebSearchQuery(args.query);
   if (!query) return { ok: false, message: 'Search query is required.' };
 
-  if (!openAIApiKey()) return searchCliReferences(query, modelRouter, fetch);
+  const route = await backupSearchRoute(Boolean(openAIApiKey()), modelRouter, args.searchDestination);
+  if (!route) throw new Error('Reference search needs a selected CLI login or a configured web search provider.');
+  if (route.provider !== 'openai') return searchCliReferences(query, modelRouter, fetch, route);
 
   const model = currentOpenAITextModel();
   const ask = options => openAIJson('responses', buildWebSearchRequest(query, model, options));
@@ -12568,11 +12570,21 @@ async function updateDoc(args = {}) {
 // File access for Downloads, Documents and Desktop. Built per call so a moved
 // memory folder is picked up: Jasper's own data folder stays read-only here, and replaced
 // files are backed up inside it.
+async function reviewDesktopHandoff(operation, detail, action, args) {
+  const { default: handoff } = await import('../desktop/documentHandoff.cjs');
+  await handoff.requestHandoffReview(process, operation, detail, crypto.randomUUID());
+  const permission = await competitiveFeatures.beforeAction(action, { ...args, confirmed: true });
+  if (!permission.allowed) throw new Error(permission.message || 'This action was disabled.');
+  localAgentSecurity.assertExecution();
+}
+
 function userFiles() {
   return createUserFiles({
     blockedRoots: [PROJECT_ROOT, RUNTIME_ROOT],
     writeBlockedRoots: [STORAGE_ROOT],
     backupDir: path.join(STORAGE_ROOT, 'File Backups'),
+    exportDir: path.join(STORAGE_ROOT, 'Exports'),
+    reviewOpen: (file, args) => reviewDesktopHandoff('document', file, 'read_file', args),
   });
 }
 
@@ -12967,6 +12979,12 @@ async function proactiveWatchRead(watchAction, args = {}) {
 // An alert goes on the Mac as a notification banner (it shows even with the
 // Jasper window closed, and respects Focus) and into the voice queue, which
 // the open dashboard speaks. spokenText never carries text written by others.
+async function showLocalWatchBanner(alert) {
+  if (process.platform !== 'darwin') return;
+  const script = `display notification "${escapeAppleScriptString(alert.message)}" with title "Jasper" subtitle "${escapeAppleScriptString(alert.title)}"`;
+  await execFileAsync('osascript', ['-e', script], { timeout: 10_000 });
+}
+
 async function deliverProactiveAlert(alert) {
   await notificationCenter.queueNotification({
     type: `proactive.${alert.source}.${alert.kind}`,
@@ -12979,12 +12997,9 @@ async function deliverProactiveAlert(alert) {
     expiresAt: alert.expiresAt,
     metadata: { ...(alert.metadata || {}), watchSource: alert.source, kind: alert.kind },
   });
-  if (process.platform === 'darwin') {
-    const script = `display notification "${escapeAppleScriptString(alert.message)}" with title "Jasper" subtitle "${escapeAppleScriptString(alert.title)}"`;
-    await execFileAsync('osascript', ['-e', script], { timeout: 10_000 }).catch(error => {
-      console.warn(`Proactive watch banner failed: ${redact(error instanceof Error ? error.message : String(error), 300)}`);
-    });
-  }
+  await showLocalWatchBanner(alert).catch(error => {
+    console.warn(`Proactive watch banner failed: ${redact(error instanceof Error ? error.message : String(error), 300)}`);
+  });
   await competitiveFeatures.recordAuditEvent({
     action: 'proactive_watch',
     args: { source: alert.source, kind: alert.kind },
@@ -12993,7 +13008,16 @@ async function deliverProactiveAlert(alert) {
   }).catch(warnAuditRecordFailure);
 }
 
+const habitCoach = createHabitCoach({
+  statePath: HABIT_COACH_STATE,
+  atomicWriteFile,
+  queue: storageTransactions,
+  timeZone: DEFAULT_TIMEZONE,
+  isPaused: () => offboardingPaused || shutdownStarted || killSwitchStore.isActive(),
+});
+
 const proactiveWatch = createProactiveWatch({
+  onHabitTick: watchEnabled => habitCoach.tick({ watchEnabled, notify: showLocalWatchBanner }),
   statePath: PROACTIVE_WATCH_STATE,
   atomicWriteFile,
   read: proactiveWatchRead,
@@ -13152,6 +13176,7 @@ function buildEmailStore() {
 
 const competitiveFeatures = buildCompetitiveFeatures();
 const emailStore = buildEmailStore();
+if (process.env.JASPER_DESKTOP_SCREEN_CHANNEL === '1' && process.send) listenForChosenDocuments(process);
 const macControl = createMacControl({ execFileAsync });
 const modelRouter = createModelRouter({
   fetchImpl: fetch,
@@ -13329,6 +13354,14 @@ async function dispatchAction(action, args = {}) {
     case 'open_url':
       return openUrl(args);
     case 'mac_control':
+      if (String(args.command || args.action || '').trim().toLowerCase() === 'take_screenshot') {
+        const permission = await competitiveFeatures.beforeAction('capture_screens', args);
+        if (!permission.allowed) return { ok: false, ...permission };
+        localAgentSecurity.assertExecution();
+      }
+      if (String(args.command || args.action || '').trim().toLowerCase() === 'codex_draft') {
+        await reviewDesktopHandoff('codex', String(args.text || '').slice(0, 2000), 'mac_control', args);
+      }
       return macControl.run(args);
     case 'list_extensions':
       return extensions.listTools(args);
@@ -13959,12 +13992,25 @@ const applyMemoryConnectorConsent = createMemoryConnectorConsent({ manager: memo
   },
 });
 
+const cliPreferenceFile = path.join(AUTONOMY_DIR, 'cli-login-checks.json');
 const setupCliConsent = createSetupCliConsent({
-  authorize: async () => {
+  readPreference: async () => {
+    try {
+      const { mode } = JSON.parse(await fs.readFile(cliPreferenceFile, 'utf8'));
+      return mode === 'enabled' ? mode : 'manual';
+    } catch (error) {
+      return error.code === 'ENOENT' ? 'ask' : 'manual';
+    }
+  },
+  savePreference: async mode => {
+    await fs.mkdir(AUTONOMY_DIR, { recursive: true });
+    await atomicWriteFile(cliPreferenceFile, JSON.stringify({ mode }));
+  },
+  authorize: async confirmed => {
     if (offboardingPaused) return { allowed: false, message: 'CLI checks are paused for local data deletion.' };
     const decision = localAgentSecurity.beforeAction('check_local_account_auth', {});
     if (!decision.allowed) return decision;
-    const permission = await waitForHostRead(() => competitiveFeatures.beforeAction('check_local_account_auth', {}));
+    const permission = await waitForHostRead(() => competitiveFeatures.beforeAction('check_local_account_auth', { confirmed }));
     if (!permission.allowed) decision.refund?.();
     return { ...permission, recheck: decision.recheck };
   },
@@ -14174,6 +14220,22 @@ async function handleAgentRequest(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && req.url === '/habit-coach') {
+    if (!isDashboardRequest(req, allowedOrigins)) return sendJson(res, 403, { ok: false, message: 'Open Habit Coach in the Jasper dashboard.' }, origin);
+    activeAgentActions += 1;
+    try {
+      const payload = JSON.parse(await getRequestBody(req, 2048));
+      if (offboardingPaused || shutdownStarted) return sendJson(res, 503, { ok: false, message: 'Habit Coach is paused.' }, origin);
+      const result = await habitCoach.dashboard(payload);
+      if (payload.op === 'observe') return sendJson(res, 200, { ok: true }, origin);
+      const watchEnabled = await proactiveWatch.noticesEnabled();
+      sendJson(res, 200, { ok: true, ...result, watchEnabled, actionsPaused: killSwitchStore.isActive() }, origin);
+    } catch (error) {
+      sendJson(res, 400, { ok: false, message: error.code ? 'Could not access local Habit Coach data.' : redact(error.message, 160) }, origin);
+    } finally { activeAgentActions -= 1; }
+    return;
+  }
+
   if ((req.method === 'GET' || req.method === 'POST') && req.url === '/ui-settings') {
     // Jasper's copy of the dashboard's own settings (setup progress, voice
     // choice, layout), so a browser that forgets its site data does not send the
@@ -14355,6 +14417,8 @@ async function handleAgentRequest(req, res) {
           action: payload.action,
           status: permissionDecision.status,
           risk: permissionDecision.risk,
+          ...(payload.action === 'openai_web_search' && permissionDecision.status === 'confirmation_required'
+            ? { searchDestination: (await backupSearchRoute(Boolean(openAIApiKey()), modelRouter))?.provider || 'unavailable' } : {}),
           message: permissionDecision.message || 'Jasper action permission blocked this action.',
         }, origin);
         logActionTiming('warn', {
@@ -14493,6 +14557,13 @@ startupTask = (async () => {
   server.removeListener('upgrade', refuseStartupUpgrade);
   closeGestureConnections = attachGesturePointerWebSocket(server);
   console.log(`JASPER Local Agent listening on http://${HOST}:${server.address()?.port || PORT}`);
+  // Enforce retention even on helpers without a Mac notification watcher.
+  const pruneHabits = () => {
+    if (!offboardingPaused && !shutdownStarted) habitCoach.prune().catch(() => console.warn('Could not prune Habit Coach history.'));
+  };
+  pruneHabits();
+  habitRetentionTimer = setInterval(pruneHabits, 3_600_000);
+  habitRetentionTimer.unref();
   memoryMirrorRetryTimer = setInterval(() => {
     if (offboardingPaused) return;
     memoryConnectors.processMirrorQueue().catch(error => {
@@ -14556,6 +14627,7 @@ function shutdownLocalAgent(reason, exitCode = 0) {
   streamCohostService.close();
   console.log(`JASPER Local Agent shutting down (${reason}).`);
   clearInterval(reminderCheckTimer);
+  clearInterval(habitRetentionTimer);
   clearInterval(memoryMirrorRetryTimer);
   clearTimeout(proactiveWatchFirstCheck);
   clearTimeout(connectorRecheckTimer);

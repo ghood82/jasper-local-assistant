@@ -404,6 +404,7 @@ export class OpenAIRealtimeService implements LiveVoiceService {
   private currentSessionMode: 'active' | 'wake' | 'transcription' = 'active';
   private currentRealtimeVoice = '';
   private currentVoiceLabel = '';
+  private sessionInstructions = '';
   private currentVoiceProfileId = DEFAULT_VOICE_PROFILE_ID;
   private disconnectRequestReason = '';
   private voiceCueResponseRequestedItemIds = new Set<string>();
@@ -574,7 +575,7 @@ export class OpenAIRealtimeService implements LiveVoiceService {
     const command = text.trim();
     if (!command || !this.session || !this.isConnected) return false;
 	    const transport = this.session.transport;
-	    const responseOverride = buildOpenAIRealtimePersonalityResponseOverride(this.currentVoiceProfileId, command);
+	    const responseOverride = buildOpenAIRealtimePersonalityResponseOverride(this.currentVoiceProfileId, command, this.sessionInstructions);
     if (responseOverride && this.isElevenLabsMode) {
       responseOverride.output_modalities = ['text'];
     }
@@ -731,6 +732,7 @@ export class OpenAIRealtimeService implements LiveVoiceService {
             this.currentVoiceProfileId,
             this.isElevenLabsMode ? 'openai-realtime-elevenlabs' : 'openai-realtime',
           );
+      this.sessionInstructions = instructions;
       const useNewJarvisCue = this.shouldUseNewJarvisRealtimeCue();
 
       const agent = new RealtimeAgent({
@@ -911,6 +913,7 @@ export class OpenAIRealtimeService implements LiveVoiceService {
     this.wakeOnly = false;
     this.transcriptionOnly = false;
     this.ownsMediaStream = true;
+    this.sessionInstructions = '';
     this.currentVoiceProfileId = DEFAULT_VOICE_PROFILE_ID;
     this.voiceCueResponseRequestedItemIds.clear();
     this.recentVoiceCueTranscriptKeys.clear();
@@ -1162,7 +1165,7 @@ export class OpenAIRealtimeService implements LiveVoiceService {
 
   private requestNewJarvisSpokenResponse(itemId: string, transcript: string) {
     if (!this.shouldUseNewJarvisRealtimeCue() || !this.session || !this.isConnected) return false;
-    const responseOverride = buildOpenAIRealtimePersonalityResponseOverride(this.currentVoiceProfileId, transcript);
+    const responseOverride = buildOpenAIRealtimePersonalityResponseOverride(this.currentVoiceProfileId, transcript, this.sessionInstructions);
     if (!responseOverride) return false;
     if (this.isElevenLabsMode) {
       responseOverride.output_modalities = ['text'];

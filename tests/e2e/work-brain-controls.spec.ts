@@ -276,3 +276,58 @@ test('the map\'s controls only look and navigate, and leave a box in progress al
   expect(await run({ do: 'state' })).toMatchObject({ neurons: 20, shown: 20, open: '', selected: null, hidden: [], isolate: null, unconnected: false, search: '', highlight: '' });
   expect(await counts()).toBe(before);
 });
+
+test('Home shows inline Today’s headlines without a floating HUD and opens the Work Brain Dashboard directly', async ({ page }) => {
+  test.setTimeout(90_000);
+  await openJasper(page);
+
+  const headlinesCard = page.getByRole('region', { name: "Today's headlines" });
+  await expect(headlinesCard).toBeVisible();
+  await expect(page.locator('.jasper-floating-hud')).toHaveCount(0);
+
+  await page.route('**/hud/headlines*', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ok: true,
+      topic: 'ai',
+      refreshedAt: '2026-12-09T17:00:00.000Z',
+      nextRefreshAt: '2026-12-09T17:05:00.000Z',
+      stale: false,
+      stories: [
+        {
+          id: 'story-1',
+          title: 'Local models hit new latency milestone',
+          source: 'AI Daily',
+          url: 'https://example.com/ai-latency',
+          publishedAt: '2026-12-09T16:45:00.000Z',
+          summary: 'Benchmarks show faster on-device inference.',
+        },
+        {
+          id: 'story-2',
+          title: 'Healthcare AI assistants expand clinical pilots',
+          source: 'MedTech Wire',
+          url: 'https://example.com/health-ai',
+          publishedAt: '2026-12-09T16:30:00.000Z',
+          summary: 'Hospitals report lower documentation load.',
+        },
+      ],
+    }),
+  }));
+  await headlinesCard.getByRole('button', { name: 'Refresh AI headlines' }).click();
+
+  const primaryLink = headlinesCard.getByRole('link', { name: /Local models hit new latency milestone/ });
+  await expect(primaryLink).toBeVisible();
+  await expect(primaryLink).toHaveAttribute('href', 'https://example.com/ai-latency');
+  await expect(headlinesCard.getByRole('button', { name: /Healthcare AI assistants expand clinical pilots/ })).toBeVisible();
+  await expect(headlinesCard.getByRole('button', { name: /Local models hit new latency milestone/ })).toHaveCount(0);
+
+  await headlinesCard.getByRole('button', { name: 'Next headline' }).click();
+  await expect(headlinesCard.getByRole('link', { name: /Healthcare AI assistants expand clinical pilots/ })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Open Dashboard', exact: true }).click();
+  const overlay = page.getByRole('dialog', { name: 'Work Brain' });
+  const map = mapOf(page);
+  await expect(overlay).toBeVisible();
+  await expect(map.locator('#dash')).toBeVisible({ timeout: 20_000 });
+});

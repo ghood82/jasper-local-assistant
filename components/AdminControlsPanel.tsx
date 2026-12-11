@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { executeLocalAgentAction } from '../utils/computerAgent';
+import { MacAccessPanel } from './MacAccessPanel';
 import { useOwnedConfirmation } from './Notifications';
 
 export type PolicyValue = 'disabled' | 'askEveryTime' | 'allowWhenUserInitiated';
@@ -60,7 +61,7 @@ export const RISK_GROUPS: RiskGroup[] = [
   {
     id: 'background-capture',
     label: 'Background Capture',
-    description: 'Controls lifelog and Teach Jasper recording features.',
+    description: 'Controls when Jasper can start a lifelog or record the steps you teach it. A policy change alone does not start a session.',
     blastRadius: 'Can record local workflow or lifelog events until stopped or expired.',
     actions: ['start_lifelog_session', 'append_lifelog_event', 'start_workflow_recording', 'record_workflow_step'],
     defaultPolicies: {
@@ -111,7 +112,7 @@ export const RISK_GROUPS: RiskGroup[] = [
   {
     id: 'user-files',
     label: 'Your Files',
-    description: 'Controls whether Jasper can find, read, and save documents in your Downloads, Documents, and Desktop folders.',
+    description: 'Controls finding, reading, opening, editing and saving documents. The file picker can grant access to an individual document elsewhere on your Mac.',
     blastRadius: 'Can read documents in those folders and send their text to your AI model. Saving asks first, never replaces a file unless you say so, and backs up what it replaces.',
     actions: ['list_files', 'read_file', 'write_file'],
     defaultPolicies: {
@@ -139,6 +140,8 @@ export const RISK_GROUPS: RiskGroup[] = [
     },
   },
 ];
+
+const policyRank: Record<PolicyValue, number> = { disabled: 0, askEveryTime: 1, allowWhenUserInitiated: 2 };
 
 const policyLabel = (policy: GroupPolicy) => {
   if (policy === 'disabled') return 'Off';
@@ -178,6 +181,9 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
   const [security, setSecurity] = useState<any>({});
   const [policies, setPolicies] = useState<Record<string, ActionPermissionRecord>>({});
   const [connectorPolicies, setConnectorPolicies] = useState<Record<string, PolicyValue>>({});
+  const [activity, setActivity] = useState<{ background: string; writes: string; visual: string }>({
+    background: 'Checking sessions…', writes: 'Checking connections…', visual: 'Checking sessions…',
+  });
   const [auditEvents, setAuditEvents] = useState<any[]>([]);
   const [selfModifyStatus, setSelfModifyStatus] = useState<any>(null);
   const [busy, setBusy] = useState('');
@@ -185,6 +191,9 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
   const [error, setError] = useState('');
   // Non-empty when saved permissions are unreadable or could not be loaded.
   const [permissionsUnknown, setPermissionsUnknown] = useState('');
+  const [hostReview, setHostReview] = useState('');
+  const requiresUnavailableApproval = (group: RiskGroup, next: PolicyValue) => hostReview === 'unavailable'
+    && group.actions.some(action => policyRank[next] > policyRank[policyForAction(group, action)]);
 
   const refresh = useCallback(async () => {
     setBusy(current => current || 'refresh');
@@ -215,6 +224,18 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
           actionPolicyMap[action] = policy as PolicyValue;
         }
       }
+      const sessionsKnown = trustResult.status === 'fulfilled' && !trust.unreadableFiles?.length;
+      const background = trust.backgroundCapture;
+      const connectedWrites = (connectors.connectors || []).filter((connector: any) =>
+        connector.writeActions?.some((action: string) => RISK_GROUPS.find(group => group.id === 'external-writes')?.actions.includes(action)
+          && connector.actionPolicies?.[action] !== 'disabled') && ['connected', 'available', 'ready', 'configured'].includes(connector.status));
+      setActivity({
+        background: sessionsKnown && background ? (background.activeLifelogs || background.teaching
+          ? [background.activeLifelogs ? background.activeLifelogs + ' active lifelog session(s)' : '', background.teaching ? 'Teach Jasper is recording steps' : ''].filter(Boolean).join(' · ')
+          : 'No background session is active.') : 'Background session status unavailable.',
+        visual: sessionsKnown && Array.isArray(trust.activeVisionSessions) ? (trust.activeVisionSessions.length ? 'An explicit sharing session is active.' : 'No ongoing sharing session.') : 'Sharing status unavailable.',
+        writes: unknownDetail ? 'Connection status unavailable.' : connectedWrites.length ? 'Available connections: ' + connectedWrites.map((connector: any) => connector.name || connector.id).join(', ') : 'No available write connection reported.',
+      });
       setSecurity(trust.security || {});
       setAuditEvents(Array.isArray(trust.auditEvents) ? trust.auditEvents : []);
       setPolicies(connectors.policies || {});
@@ -252,7 +273,7 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
 
   const setGroupPolicy = async (group: RiskGroup, policy: PolicyValue) => {
     const currentPolicy = groupSummaries.find(summary => summary.group.id === group.id)?.policy;
-    const isIncrease = policy !== 'disabled' && currentPolicy === 'disabled';
+    const isIncrease = policy === 'askEveryTime' && currentPolicy === 'disabled';
     if (isIncrease && !(await confirmDialog({ title: `Turn on ${group.label}?`, message: group.blastRadius, confirmLabel: 'Turn on', tone: 'danger' }))) return;
     if (policy === 'allowWhenUserInitiated' && !(await confirmDialog({ title: `Allow ${group.label} when Jasper believes you initiated it?`, message: group.blastRadius, confirmLabel: 'Allow', tone: 'danger' }))) return;
 
@@ -265,6 +286,7 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
         reason: `${group.label} set from Admin Controls`,
         updatedBy: 'local-admin',
       }, 12000, { dashboard: true }), 'Action permissions updated.');
+      if (group.id === 'visual-capture' && policy === 'disabled') window.dispatchEvent(new Event('jasper-stop-visual-capture'));
       setMessage(`${group.label} set to ${policyLabel(policy)}.`);
       onLog?.(`Admin Controls: ${group.label} set to ${policyLabel(policy)}.`, 'SYSTEM');
       await refresh();
@@ -310,6 +332,7 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
     try {
       const result = await performConfirmedAction(() => executeLocalAgentAction('set_kill_switch', { enabled: next }, 12000, { dashboard: !next }), next ? 'Kill switch enabled.' : 'Kill switch disabled.');
       setMessage(result.message || (next ? 'Kill switch enabled.' : 'Kill switch disabled.'));
+      if (next) window.dispatchEvent(new Event('jasper-stop-visual-capture'));
       onLog?.(`Admin Controls: kill switch ${next ? 'enabled' : 'disabled'}.`, 'SYSTEM');
       await refresh();
     } catch (killError: any) {
@@ -373,7 +396,7 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
             <button
               type="button"
               onClick={toggleKillSwitch}
-              disabled={busy === 'kill-switch'}
+              disabled={busy === 'kill-switch' || (hostReview === 'unavailable' && security.killSwitch)}
               aria-pressed={Boolean(security.killSwitch)}
               className={`jx-button max-sm:!min-h-11 ${security.killSwitch ? '' : 'jx-button-danger'}`}
               style={security.killSwitch ? { background: 'var(--jx-orange)', color: '#fff' } : undefined}
@@ -393,11 +416,12 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
           </div>
           <div className="px-4 py-3">
             <div className="text-[12px] font-medium text-[color:var(--jx-label-secondary)]">Self-Repair</div>
-            <div className="mt-1 truncate text-[15px] font-semibold text-[color:var(--jx-label)]">{latestSelfRepair?.status || 'No runs yet'}</div>
+            <div className="mt-1 truncate text-[15px] font-semibold text-[color:var(--jx-label)]">{selfModifyStatus?.repairMode === 'helper-recovery' ? 'Helper recovery' : latestSelfRepair?.status || 'No runs yet'}</div>
           </div>
         </div>
       </div>
 
+      <div className="mx-5 mb-4"><MacAccessPanel onHostReview={setHostReview} /></div>
       {(message || error) && (
         <div className="space-y-2 px-5 pb-4" aria-live="polite">
           {message && <div className="rounded-[10px] bg-[color-mix(in_srgb,var(--jx-green)_14%,transparent)] px-3 py-2 text-[13px] text-[color:var(--jx-label)]">{message}</div>}
@@ -417,11 +441,14 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="jx-headline">{group.label}</h3>
-                <span className={`jx-chip !text-[12px] ${policyClass(policy)}`}>{policyLabel(policy)}</span>
+                <span className={`jx-chip !text-[12px] ${policyClass(policy)}`}>{group.id === 'self-repair' && selfModifyStatus?.repairMode === 'helper-recovery' ? 'Development only' : policyLabel(policy)}</span>
               </div>
-              <p className="mt-1 text-[13px] leading-5 text-[color:var(--jx-label-secondary)]">{group.description}</p>
+              <p className="mt-1 text-[13px] leading-5 text-[color:var(--jx-label-secondary)]">{group.id === 'self-repair' && selfModifyStatus?.repairMode === 'helper-recovery' ? 'This installed build can check and recover its helper. Source-code repair requires a development checkout.' : group.description}</p>
+              {group.id === 'background-capture' && <p className="jx-caption">{activity.background}</p>}
+              {group.id === 'visual-capture' && <p className="jx-caption">{activity.visual} Review Camera and Screen Recording above.</p>}
+              {group.id === 'external-writes' && <p className="jx-caption">{activity.writes}</p>}
               <div className="mt-2 text-[12px] leading-5 text-[color:var(--jx-label-secondary)]">
-                <span className="font-semibold text-[color:var(--jx-label)]">Blast radius:</span> {group.blastRadius}
+                {group.id === 'self-repair' && selfModifyStatus?.repairMode === 'helper-recovery' ? 'Use Check and recover helper above.' : group.blastRadius}
               </div>
               <details className="mt-2 text-[12px] text-[color:var(--jx-label-secondary)]">
                 <summary className="cursor-pointer rounded-[6px] font-medium text-[color:var(--jx-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--jx-accent)]">Technical actions</summary>
@@ -439,7 +466,8 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
                     key={nextPolicy}
                     type="button"
                     onClick={() => setGroupPolicy(group, nextPolicy)}
-                    disabled={policy === 'unknown' || busy.startsWith(`policy:${group.id}`)}
+                    title={requiresUnavailableApproval(group, nextPolicy) ? 'Increasing this permission requires an Apple team-signed Jasper build.' : undefined}
+                    disabled={requiresUnavailableApproval(group, nextPolicy) || (group.id === 'self-repair' && selfModifyStatus?.repairMode === 'helper-recovery') || policy === 'unknown' || busy.startsWith(`policy:${group.id}`)}
                     aria-pressed={policy === nextPolicy}
                     className={`min-h-8 rounded-[7px] px-2 py-1.5 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--jx-accent)] disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-11 ${buttonClass(policy === nextPolicy, nextPolicy)}`}
                   >
@@ -458,7 +486,7 @@ export const AdminControlsPanel: React.FC<AdminControlsPanelProps> = ({ onLog })
               <button
                 type="button"
                 onClick={() => restoreGroupDefaults(group)}
-                disabled={policy === 'unknown' || busy === `defaults:${group.id}`}
+                disabled={(group.id === 'self-repair' && selfModifyStatus?.repairMode === 'helper-recovery') || policy === 'unknown' || busy === `defaults:${group.id}`}
                 className="jx-button jx-button-secondary w-full max-sm:!min-h-11"
               >
                 {busy === `defaults:${group.id}` ? 'Restoring' : 'Restore Secure Defaults'}

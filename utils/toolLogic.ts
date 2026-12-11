@@ -5,7 +5,7 @@ import { VisualData } from '../types';
 import { executeLocalAgentAction } from './computerAgent';
 import { readWeatherLocation } from './personalSettings';
 import { answerVisionWithFallback, describeGeminiVisionFailure, describeVisionProvider } from './visionFallback.js';
-import { NO_SOURCES_NOTE, agentSearchFailureText, groundedSourcesFromGemini, searchCardFromGemini, searchFailureText, searchResultFromAgent, searchThroughAgent } from './searchFallback.js';
+import { NO_SOURCES_NOTE, agentSearchFailureText, groundedSourcesFromGemini, searchCardFromGemini, searchFailureText, searchThroughAgent, searchWithAgentProvider } from './searchFallback.js';
 
 type LogFunction = (msg: string, source: 'SYSTEM' | 'JARVIS' | 'USER') => void;
 
@@ -500,7 +500,8 @@ export const isWeatherSearchQuery = (query: string) => {
 export const executeWebSearch = async (
   apiKey: string,
   query: string,
-  addLog: LogFunction
+  addLog: LogFunction,
+  confirmSearch: (provider: string, query: string) => Promise<boolean>
 ): Promise<{ text: string, visualData: VisualData, fallback?: ProviderFallback }> => {
   if (!query) return { text: "Empty query.", visualData: { type: 'none' } };
   
@@ -533,27 +534,24 @@ export const executeWebSearch = async (
       return weather;
     }
 
-    // No Google key is saved, so Gemini is not asked: the local agent
-    // searches with an account that is already on this Mac.
-    if (!apiKey) {
-      const answer = await searchThroughAgent(
-        query,
-        (action: string, args: { query: string }) => executeLocalAgentAction(action, args, OPENAI_SEARCH_AGENT_TIMEOUT_MS),
-      );
+    const runAction = (action: string, args: { query: string; confirmed?: boolean }) =>
+      executeLocalAgentAction(action, args, OPENAI_SEARCH_AGENT_TIMEOUT_MS);
+    askedGemini = Boolean(apiKey);
+    const answer = askedGemini
+      ? await answerVisionWithFallback({
+          askGemini: () => searchWithGemini(apiKey, query),
+          askAgent: () => searchWithAgentProvider('openai_web_search', query, runAction, confirmSearch),
+        }, { what: 'search' })
+      : await searchThroughAgent(query, runAction, confirmSearch);
+
+    if (answer.cancelled) {
+      addLog(answer.text, 'SYSTEM');
+      return { text: answer.text, visualData: { type: 'none' } };
+    }
+    if (!askedGemini) {
       addLog(`Query Resolved: answered by ${describeVisionProvider(answer.provider)} (${answer.model}) through the local agent.`, 'SYSTEM');
       return { text: answer.text, visualData: answer.visualData as VisualData };
     }
-
-    // Gemini with Google Search answers first. Only when Gemini cannot serve
-    // the request does the local agent's web search (OpenAI) answer instead.
-    askedGemini = true;
-    const answer = await answerVisionWithFallback({
-      askGemini: () => searchWithGemini(apiKey, query),
-      askAgent: async () => searchResultFromAgent(
-        await executeLocalAgentAction('openai_web_search', { query }, OPENAI_SEARCH_AGENT_TIMEOUT_MS),
-      ),
-    }, { what: 'search' });
-
     if (!answer.fellBack) {
       addLog(`Query Resolved.`, 'SYSTEM');
       return { text: answer.text, visualData: answer.visualData };

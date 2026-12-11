@@ -11,6 +11,7 @@ interface CalendarWidgetProps {
   isGoogleCalendarAvailable?: boolean;
   isMacCalendarConnected?: boolean;
   macCalendarCount?: number;
+  macCalendarNotice?: string;
   isMinimized?: boolean;
   onToggleMinimized?: () => void;
   onConnectCalendar: () => void;
@@ -51,6 +52,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
   isGoogleCalendarAvailable = false,
   isMacCalendarConnected = false,
   macCalendarCount = 0,
+  macCalendarNotice = '',
   isMinimized = false,
   onToggleMinimized,
   onConnectCalendar,
@@ -110,6 +112,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
           )}
         </div>
       </div>
+      {macCalendarNotice && <p role="status" className="jx-caption px-5 pb-2">{macCalendarNotice}</p>}
       {isMinimized ? (
         <div className="flex items-center justify-between gap-3 px-5 pb-4">
           <div className="min-w-0">
@@ -149,7 +152,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({
         <div className="px-5 pb-5">
           <div className="jx-empty flex items-center justify-between gap-3">
             <div>
-              <div className="text-[14px] font-semibold" style={{ color: 'var(--jx-label)' }}>No schedule items loaded</div>
+              <div className="text-[14px] font-semibold" style={{ color: 'var(--jx-label)' }}>{macCalendarNotice ? 'Schedule unavailable or incomplete' : 'No schedule items loaded'}</div>
               <div className="jx-caption mt-1">{isCalendarConnected ? 'Calendar source connected' : isGoogleCalendarAvailable ? 'Connect Mac or Google' : 'Connect Mac Calendar'}</div>
             </div>
           </div>

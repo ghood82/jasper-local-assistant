@@ -66,3 +66,33 @@ test('the Mac calendar loads by itself at start and asks the helper for its chos
   await calendarLink.click();
   await expect(page.getByText('Fixture planning sync').first()).toBeVisible();
 });
+
+test('a failed Mac read is visible and can be retried even when Apple Calendar listed accounts', async ({ page }) => {
+  let canRead = false;
+  const calendars = [{ id: '1', name: 'Work' }];
+  await page.route('http://127.0.0.1:49998/**', route => route.abort());
+  await page.route('http://127.0.0.1:8787/**', async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const action = route.request().method() === 'POST' ? route.request().postDataJSON()?.action : '';
+    if (action === 'list_macos_calendars') return route.fulfill({ headers, json: { ok: true, calendars } });
+    if (action === 'read_macos_calendar_events') {
+      return route.fulfill({ headers, json: canRead
+        ? { ok: true, calendars, events: [], selectedCalendarCount: 1 }
+        : { ok: false, message: 'Calendar.app did not respond.' } });
+    }
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('jasper-first-run-setup-v1', 'complete');
+    localStorage.setItem('jasper-ui-shell-version-v1', 'classic');
+    localStorage.setItem('jasper.orbMode', '0');
+  });
+  await page.goto('/?ui=classic');
+  await page.getByRole('navigation', { name: 'Dashboard sections' }).getByRole('button', { name: /^Calendar/ }).click();
+  await expect(page.getByText('Mac Calendar sync failed. Calendar.app did not respond.')).toBeVisible();
+  canRead = true;
+  await page.getByTitle('Connect Mac Calendar', { exact: true }).click();
+  await expect(page.getByTitle('1 Mac calendars connected')).toBeVisible();
+  await expect(page.getByText(/Mac Calendar sync failed/)).toHaveCount(0);
+});

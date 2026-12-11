@@ -192,6 +192,38 @@ test.afterEach(({ page }) => {
 });
 
 test.describe('web search', () => {
+  for (const { destination, label, approved } of [
+    { destination: 'openai', label: 'OpenAI', approved: true },
+    { destination: 'gemini-subscription', label: 'English Wikipedia and Gemini', approved: true },
+    { destination: 'openai', label: 'OpenAI', approved: false },
+  ]) {
+    test(`a gated web search with ${label} ${approved ? 'runs once after approval' : 'stops on cancel'}`, async ({ page }) => {
+      const query = 'history of the public library';
+      const harness = await openJasper(page, {
+        brain: toolThenAnswer({ name: 'performGoogleSearch', args: { query, confirmed: true } }),
+        search: () => geminiError(503, 'UNAVAILABLE', 'Model is overloaded'),
+        agent: (action, args) => action !== 'openai_web_search' ? { ok: true }
+          : args.confirmed ? { ok: true, provider: destination, text: 'The library opened in 1890.', sources: [{ url: 'https://library.example/history', title: 'Library history' }] }
+          : { ok: false, status: 'confirmation_required', searchDestination: destination, message: 'Web search needs your permission.' },
+      });
+      await askJasper(page, 'Tell me the history of the public library');
+      const dialog = page.getByRole('alertdialog', { name: `Search the web with ${label}?` });
+      await expect(dialog.getByRole('region')).toHaveText(query);
+      const attempts = () => actionsNamed(harness, 'openai_web_search').map(entry => entry.args);
+      expect(attempts()).toEqual([{ query }]);
+      await dialog.getByRole('button', { name: approved ? 'Search once' : 'Cancel' }).click();
+      await expect.poll(() => harness.brainRequests.length).toBe(2);
+      expect(attempts()).toEqual(approved ? [{ query }, { query, confirmed: true, searchDestination: destination }] : [{ query }]);
+      if (approved) {
+        expect(lastToolResult(harness)).toContain('The library opened in 1890.');
+        expect(lastToolResult(harness)).toContain(destination === 'openai' ? 'OpenAI ran this search' : 'Google Gemini subscription ran this search');
+        await expect(page.getByRole('link', { name: /Library history/ })).toBeVisible();
+      } else {
+        expect(lastToolResult(harness)).toBe('Web search canceled.');
+      }
+    });
+  }
+
   test('a grounded answer shows the cited pages and returns the answer to Jasper', async ({ page }) => {
     const harness = await openJasper(page, {
       brain: toolThenAnswer({ name: 'performGoogleSearch', args: { query: 'latest comet sighting' } }),
@@ -443,13 +475,19 @@ test.describe('camera', () => {
 
   test('the camera toggle cancels pending acquisition without awaiting the agent and a late stop cannot kill a retry', async ({ page }) => {
     let releaseStop!: () => void;
+    let sessions = 0;
+    // Like the real helper, each start returns a session id; the app stops that session by id.
+    const started = () => ({ ok: true, visionSession: { id: `vision-fixture-${++sessions}`, expiresAt: new Date(Date.now() + 600_000).toISOString() } });
     const harness = await openJasper(page, {
-      agent: action => action === 'stop_vision_session' ? new Promise(resolve => { releaseStop = () => resolve({ ok: true }); }) : { ok: true },
+      agent: action => action === 'stop_vision_session'
+        ? new Promise(resolve => { releaseStop = () => resolve({ ok: true }); })
+        : action === 'start_vision_session' ? started() : { ok: true },
     }, { camera: 'deferred' });
     await page.getByRole('button', { name: 'Camera', exact: true }).first().click();
     await expect.poll(() => mediaCalls(page)).toBe(1);
     await page.getByTitle('Toggle local camera preview; Jasper will use it after voice connects', { exact: true }).filter({ visible: true }).click();
     await expect.poll(() => actionsNamed(harness, 'stop_vision_session').length).toBe(1);
+    expect(actionsNamed(harness, 'stop_vision_session')[0].args).toEqual({ sessionId: 'vision-fixture-1' });
     await page.evaluate(() => (window as any).__media.releases[0]());
     await expect.poll(() => videoTrackStates(page)).toEqual(['ended']);
     expect(await mediaCalls(page)).toBe(1);
@@ -671,7 +709,7 @@ test.describe('provider fallback and unavailable camera', () => {
     });
     await askJasper(page, 'Search for something');
     await expect.poll(() => harness.brainRequests.length).toBe(2);
-    expect(lastToolResult(harness)).toBe('Search unavailable. Gemini could not run this search, and the backup web search is switched off or set to ask first. To allow it, change Provider Data in Admin Controls.');
+    expect(lastToolResult(harness)).toBe('Search unavailable. Gemini could not run this search, and the backup web search is switched off. To allow it, change Provider Data in Admin Controls.');
     expect(actionsNamed(harness, 'openai_web_search')).toHaveLength(1);
     await expect(page.getByText(/Search results:/)).toHaveCount(0);
   });

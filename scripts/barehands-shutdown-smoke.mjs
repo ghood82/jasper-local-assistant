@@ -50,6 +50,8 @@ try {
     let failedAgent, closed;
     const replacement = {};
     const context = vm.createContext({ path, app: { getPath: () => '/synthetic-profile' }, process: { env: {} },
+      require: createRequire(new URL('../desktop/main.cjs', import.meta.url)),
+      dialog: { showMessageBox: () => assert.fail('A failed helper cannot request a document handoff') },
       releaseIdentity: { desktopSpawnIdentity: () => ({ schema: 'synthetic' }) }, startupBuildIdentity: {},
       crypto, ...nativeHostApproval, readinessReporter: { reset() {} },
       readinessDiagnostics: { writeDiagnostic() {}, FILE_NAME: 'synthetic-readiness.json' },

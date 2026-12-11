@@ -108,6 +108,41 @@ try {
   const dashboard = await waitForValue(() => appContext.pages().find(page => page.url() === activeUiUrl),
     timeoutMs, 'packaged dashboard did not open at the expected UI URL');
   const postAction = action => dashboard.evaluate(runDashboardAction, { localAgentUrl, action });
+  const nativePermissions = await dashboard.evaluate(() => window.jasperDesktop.macPermissions());
+  assert(nativePermissions && nativePermissions.disk === 'review' && typeof nativePermissions.screen === 'string', 'packaged dashboard did not return a native permission audit');
+  if (!['team', 'local'].includes(nativePermissions.hostReviewMode)) {
+    const diagnostics = (await readFileSafe(appLogPath)).split('\n').filter(line => line.includes('Could not verify Mac approvals.'));
+    throw new Error('The packaged dashboard did not verify Mac approvals. ' + diagnostics.at(-1));
+  }
+  if (nativePermissions.hostReviewMode === 'local') {
+    assert(nativePermissions.hostReview === 'unavailable', 'a clean private build must ask before enabling local approvals');
+    // The test profile may launch in Orb mode, where the setup panel is not
+    // visible. Open the regular dashboard and use its normal Admin route.
+    await dashboard.evaluate(() => {
+      localStorage.setItem('jasper-first-run-setup-v1', 'complete');
+      localStorage.setItem('jasper-ui-shell-version-v1', 'presence');
+      localStorage.setItem('jasper.orbMode', '0');
+    });
+    await dashboard.goto(activeUiUrl + '?ui=presence');
+    const composer = dashboard.getByRole('textbox', { name: 'Ask Jasper', exact: true });
+    await composer.fill('Open admin settings');
+    await composer.press('Enter');
+    await dashboard.getByRole('button', { name: 'Enable local Mac approvals', exact: true }).waitFor({ state: 'visible' });
+  }
+  const repair = await postAction('self_modify_status');
+  assert(repair.repairMode === 'helper-recovery', 'installed build advertised source-code repair');
+  if (process.env.JASPER_SMOKE_TEST_DISPLAY === '1' && nativePermissions.screen === 'granted') {
+    // The private runner owns its test display. Return only image dimensions to the test log.
+    const images = await dashboard.evaluate(async ({ localAgentUrl, clientKey }) => {
+      const response = await fetch(localAgentUrl + '/action', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'X-Jasper-Client': clientKey },
+        body: JSON.stringify({ action: 'capture_screens', args: { maxDisplays: 1, maxEdge: 720 } }) });
+      const result = await response.json();
+      return (result.screens || []).map(image => ({ width: image.width, height: image.height, bytes: image.imageBase64?.length }));
+    }, { localAgentUrl, clientKey: await dashboard.evaluate(() => window.jasperDesktop.clientKey()) });
+    assert(images.length === 1 && images[0].width > 1 && images[0].height > 1 && images[0].bytes > 100, 'native capture returned no usable image');
+    console.log('Packaged app captured the test display', images[0].width, images[0].height);
+  }
   const providerStatus = await postAction('provider_credentials_status');
   const configuredProviders = (providerStatus.providers || []).filter(provider => provider.configured);
   const accessRegistry = providerStatus.accessRegistry || {};
@@ -151,6 +186,7 @@ try {
     unkeyedRequestStatus: unkeyed.status,
     defaultAgentPortOccupied: portBlockState.occupied,
     ownsPortBlocker: portBlockState.ownsBlocker,
+    nativePermissions,
     capabilityCount: health.capabilities.length,
     configuredProviderCount: configuredProviders.length,
     providerAccessCount: accessProviders.length,

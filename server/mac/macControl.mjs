@@ -45,6 +45,11 @@ const MODIFIERS = {
 
 // System Settings panes reachable by URL. Keys are what people say.
 const SETTINGS_PANES = {
+  'full disk access': 'com.apple.preference.security?Privacy_AllFiles',
+  'files and folders': 'com.apple.preference.security?Privacy_FilesAndFolders',
+  'accessibility permission': 'com.apple.preference.security?Privacy_Accessibility',
+  'screen recording': 'com.apple.preference.security?Privacy_ScreenCapture',
+  'automation': 'com.apple.preference.security?Privacy_Automation',
   general: 'com.apple.systempreferences.GeneralSettings',
   wifi: 'com.apple.wifi-settings-extension',
   'wi-fi': 'com.apple.wifi-settings-extension',
@@ -264,6 +269,19 @@ export const MAC_COMMANDS = {
   },
 
   // ── Apps ────────────────────────────────────────────────────────────────
+  codex_draft: {
+    category: 'apps', label: 'Open Codex', risk: 'medium', description: 'Open the Codex composer with an optional draft.',
+    params: { text: 'optional draft up to 2000 characters' },
+    plan: (a) => {
+      const text = a.text ? requireText(a.text, 'Draft text', MAX_TYPED_TEXT) : '';
+      const url = new URL('codex://threads/new');
+      if (text) url.searchParams.set('prompt', text);
+      return {
+        steps: [{ file: '/usr/bin/open', args: ['-b', 'com.openai.codex', url.href] }],
+        say: text ? 'Opened your draft in Codex for review.' : 'Opened Codex.',
+      };
+    },
+  },
   focus_app: {
     category: 'apps', label: 'Switch to app', risk: 'low', description: 'Bring an app to the front (opens it if needed).',
     params: { appName: 'string' },
@@ -540,6 +558,7 @@ function friendlyMacError(error) {
   if (/-1719|assistive access|accessibility/i.test(text)) {
     return 'Jasper needs Accessibility permission for this. Open System Settings > Privacy & Security > Accessibility and turn Jasper on.';
   }
+  if (/com\.openai\.codex|LSApplicationNotFound/i.test(text)) return 'Install the ChatGPT desktop app with Codex on this Mac, then ask me to open Codex again.';
   if (/-1728|Can.t get application|isn.t running|Application isn.t running/i.test(text)) {
     return 'That app isn\'t open right now.';
   }

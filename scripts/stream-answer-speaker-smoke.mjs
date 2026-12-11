@@ -794,6 +794,10 @@ await test('only conversation profiles get the full Jasper instruction; stream a
   const { buildLiveSystemInstruction, getVoiceProfile } = await loadRealServices();
   const minimal = getVoiceProfile('stream-answer').systemInstruction;
   for (const provider of ['gemini-live', 'gemini-live-31', 'gemini-live-35-elevenlabs', 'openai-realtime', 'openai-realtime-elevenlabs']) {
+    const conversation = buildLiveSystemInstruction('classic-jasper', provider);
+    assert.match(conversation, /Name Proactive Watch and Habit Coach/);
+    assert.match(conversation, /Never assume an account is connected/);
+    assert.doesNotMatch(buildLiveSystemInstruction('spam-caller', provider), /When asked what Jasper can do/);
     assert.equal(buildLiveSystemInstruction('stream-answer', provider), minimal, `${provider} gets only the stream-answer instruction`);
   }
   assert.notEqual(buildLiveSystemInstruction('classic-jasper', 'gemini-live'), getVoiceProfile('classic-jasper').systemInstruction, 'conversation profiles keep the full instruction');

@@ -10,6 +10,8 @@ import { LOCAL_AGENT_URL, dashboardAuthorityHeaders } from '../utils/computerAge
 export const WORK_BRAIN_OPEN_EVENT = 'jasper-work-brain-open';
 /** Fired after Jasper's voice changes the Work Brain, so an open map reloads. */
 export const WORK_BRAIN_CHANGED_EVENT = 'jasper-work-brain-changed';
+/** Fired when the Work Brain closes, so Home can reload to-dos ticked off in it. */
+export const WORK_BRAIN_CLOSED_EVENT = 'jasper-work-brain-closed';
 
 /** Opens the Work Brain, optionally flying to the neuron that best matches `query`. */
 export function openWorkBrain(query?: string) {
@@ -117,6 +119,7 @@ export default function WorkBrainOverlay() {
   const pendingFocus = useRef('');
   const queuedControls = useRef<Array<{ cid: number; command: WorkBrainCommand }>>([]);
   const loadedRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   const tellMap = useCallback((message: Record<string, unknown>) => {
     frameRef.current?.contentWindow?.postMessage({ source: 'work-brain-host', ...message }, window.location.origin);
@@ -156,7 +159,14 @@ export default function WorkBrainOverlay() {
 
   useEffect(() => {
     overlayOpen = open;
-    if (open) return () => { overlayOpen = false; };
+    if (open) {
+      wasOpenRef.current = true;
+      return () => { overlayOpen = false; };
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      window.dispatchEvent(new CustomEvent(WORK_BRAIN_CLOSED_EVENT));
+    }
     loadedRef.current = false; setLoaded(false);
     // The map is gone: a command still waiting for it gets a plain answer.
     for (const { cid } of queuedControls.current.splice(0)) settleControl(cid, { ok: false, code: 'closed' });

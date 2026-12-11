@@ -1,3 +1,4 @@
+import { CLI_CHECKED_EVENT } from '../utils/setupCliConsent';
 import { useOwnedConfirmation } from './Notifications';
 import { confirmSetupCliCheck } from '../utils/setupCliConsent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -268,6 +269,8 @@ export const AiProviderSetupPanel: React.FC<AiProviderSetupPanelProps> = ({ onLo
 
   useEffect(() => {
     refresh();
+    window.addEventListener(CLI_CHECKED_EVENT, refresh);
+    return () => window.removeEventListener(CLI_CHECKED_EVENT, refresh);
   }, [refresh]);
 
   const providerById = useMemo(() => {

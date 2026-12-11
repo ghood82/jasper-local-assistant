@@ -282,6 +282,17 @@ export function widgetDataFromOutput(type: WidgetType, map: RefreshMap, output: 
   return { ok: true, fields: { points: points.map(point => ({ label: point.label, value: round(point.value) })) } };
 }
 
+// A card that lists Work Brain to-dos ("From: workBrain.todos", or one that
+// refreshes from a Work Brain to-do tool). Home's own To-dos card shows the
+// same list live, so Home leaves this card out. It stays saved on the board.
+// Charts and numbers built from the same source still show: the To-dos card
+// does not replace them.
+export function isWorkBrainTodoWidget(widget: BoardWidget) {
+  if (widget.type !== 'list' && widget.type !== 'brief') return false;
+  const squash = (value: unknown) => String(value ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  return [widget.source, widget.refresh?.toolId].some(value => /workbrain.*todo/.test(squash(value)));
+}
+
 export function isRefreshDue(widget: BoardWidget, now = Date.now()) {
   if (!widget.refresh) return false;
   const last = Date.parse(widget.refreshedAt || '') || 0;

@@ -4,15 +4,19 @@ import { fetchWidgetToolOutput } from '../utils/assistantExtras';
 
 const TICK_MS = 60000;
 
-// Refreshes due cards one at a time, only while Jasper is on screen.
-function useAutoRefresh() {
+// Refreshes due cards one at a time, only while Jasper is on screen. Cards
+// this board leaves out are not refreshed, so their saved data stays as it is.
+function useAutoRefresh(hide?: (widget: BoardWidget) => boolean) {
   const running = useRef(false);
+  const hideRef = useRef(hide);
+  hideRef.current = hide;
   useEffect(() => {
     const tick = async () => {
       if (running.current || document.visibilityState !== 'visible') return;
       running.current = true;
       try {
         for (const widget of widgetBoard.snapshot()) {
+          if (hideRef.current?.(widget)) continue;
           if (isRefreshDue(widget)) await refreshWidget(widget.id, fetchWidgetToolOutput);
         }
       } finally {
@@ -169,9 +173,12 @@ const WidgetBody: React.FC<{ widget: BoardWidget }> = ({ widget }) => {
   }
 };
 
-export const GenerativeWidgetBoard: React.FC = () => {
-  const widgets = useSyncExternalStore(widgetBoard.subscribe, widgetBoard.snapshot, widgetBoard.snapshot);
-  useAutoRefresh();
+// `hide` leaves cards off this board (Home shows Work Brain to-dos in its own
+// card). Hidden cards stay saved and still answer to voice.
+export const GenerativeWidgetBoard: React.FC<{ hide?: (widget: BoardWidget) => boolean }> = ({ hide }) => {
+  const saved = useSyncExternalStore(widgetBoard.subscribe, widgetBoard.snapshot, widgetBoard.snapshot);
+  useAutoRefresh(hide);
+  const widgets = hide ? saved.filter(widget => !hide(widget)) : saved;
   if (!widgets.length) return null;
   return (
     <section aria-label="Widgets from Jasper">

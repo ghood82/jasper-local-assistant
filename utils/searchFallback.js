@@ -15,6 +15,8 @@
  * Plain JavaScript so the smoke tests can import it without a TypeScript step.
  */
 
+import { normalizeWebSearchQuery } from '../server/openAIWebSearch.mjs';
+
 const oneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 const clip = (text, length) => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
 
@@ -110,6 +112,35 @@ export const AGENT_SEARCH_ACTIONS = ['claude_web_search', 'openai_web_search'];
 
 const AGENT_SEARCH_LABELS = { claude_web_search: 'Claude', openai_web_search: 'OpenAI' };
 
+const backupSearchLabels = new Map([
+  ['openai', 'OpenAI'],
+  ['chatgpt-subscription', 'English Wikipedia and ChatGPT'],
+  ['claude-subscription', 'English Wikipedia and Claude'],
+  ['gemini-subscription', 'English Wikipedia and Gemini'],
+]);
+
+/** Retry only the challenged action, after approval for this exact query and provider. */
+export async function searchWithAgentProvider(action, rawQuery, runAction, confirmSearch) {
+  const query = normalizeWebSearchQuery(rawQuery);
+  let result;
+  try {
+    result = await runAction(action, { query });
+  } catch (error) {
+    if (error?.agentStatus !== 'confirmation_required') throw error;
+    const destination = action === 'openai_web_search' ? error.searchDestination : null;
+    const label = action === 'openai_web_search' ? backupSearchLabels.get(destination) : AGENT_SEARCH_LABELS[action];
+    if (!label) {
+      throw new Error(destination === 'unavailable' ? 'Set up a web search provider or select a CLI login in Jasper.'
+        : 'The local helper could not identify the search provider. Restart Jasper and try again.');
+    }
+    if (!(await confirmSearch(label, query))) {
+      return { cancelled: true, text: 'Web search canceled.', visualData: { type: 'none' } };
+    }
+    result = await runAction(action, { query, confirmed: true, ...(destination && { searchDestination: destination }) });
+  }
+  return searchResultFromAgent(result);
+}
+
 /** What one agent search reported, without the request details the interface appends. */
 const agentFailureReason = (error) => clip(
   oneLine(error?.message || error).replace(/\s*\(action=[^)]*\)$/, '') || 'no answer',
@@ -122,11 +153,11 @@ const agentFailureReason = (error) => clip(
  * that answers wins; when none does, the error (marked `noSearchProvider`)
  * says what each one reported.
  */
-export async function searchThroughAgent(query, runAction) {
+export async function searchThroughAgent(query, runAction, confirmSearch = async (provider, query) => false) {
   const failures = [];
   for (const action of AGENT_SEARCH_ACTIONS) {
     try {
-      return searchResultFromAgent(await runAction(action, { query }));
+      return await searchWithAgentProvider(action, query, runAction, confirmSearch);
     } catch (error) {
       failures.push(`${AGENT_SEARCH_LABELS[action]}: ${agentFailureReason(error)}`);
     }
@@ -136,7 +167,7 @@ export async function searchThroughAgent(query, runAction) {
 
 /** What the search tool tells Jasper when no Google key is saved and no agent search answered. */
 export function agentSearchFailureText(error) {
-  return `Search unavailable. No Google key is saved, and the accounts on this Mac could not run the search. ${clip(oneLine(error?.message || error), 300)}`;
+  return `Search unavailable. The accounts on this Mac could not run the search. ${clip(oneLine(error?.message || error), 300)}`;
 }
 
 /**
@@ -150,8 +181,11 @@ export function searchFailureText(error) {
   if (/Unknown or unsupported action: openai_web_search/.test(message)) {
     return 'Search unavailable. Gemini could not run this search, and the local agent that is running does not have the backup web search yet. It needs restarting on the updated Jasper code.';
   }
-  if (/openai_web_search (?:needs explicit permission|is disabled)/.test(message)) {
-    return 'Search unavailable. Gemini could not run this search, and the backup web search is switched off or set to ask first. To allow it, change Provider Data in Admin Controls.';
+  if (/openai_web_search needs explicit permission/.test(message)) {
+    return 'The backup web search needs your permission in Jasper.';
+  }
+  if (/openai_web_search is disabled/.test(message)) {
+    return 'Search unavailable. Gemini could not run this search, and the backup web search is switched off. To allow it, change Provider Data in Admin Controls.';
   }
   if (/ also failed: /.test(message)) return `Search unavailable. ${clip(message, 320)}`;
   return 'Search unavailable. Gemini could not complete this search.';

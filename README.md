@@ -88,6 +88,16 @@ Then open the Vite URL shown in the terminal, usually
 `npm run dev:vite` only when you intentionally want the browser app without
 local-agent features.
 
+## Habit Coach
+
+Open **Tasks → Habit Coach** and select **Learn routines on this device**. Opening Calendar, adding a todo, and completing a todo in the dashboard are the three supported signals. Jasper counts each activity once per local day. After at least three days at similar hours, a high-confidence routine appears in the review queue. Approve the proposed reminder, checklist, or schedule suggestion to enable it.
+
+On a Mac with proactive watch enabled, Jasper can show one Habit Coach banner per day during the routine’s usual hour. Ask Jasper to turn on proactive watch if you want background notices. An approved rule skips its nudge if you already did the activity that day. Give feedback in Tasks, pause an individual habit, or use quiet mode to silence all habit notices. Ignored and dismissed suggestions lower confidence and delay the next nudge.
+
+The local helper saves activity codes and coarse times, rule choices, and feedback under its runtime directory. The settings offer 7, 30, or 90 days of history. Approved rules survive history expiry. Habit Coach has no external sync transport. Its banners use macOS notifications and its review history stays in Jasper.
+
+For development, run `npm run dev`. The dashboard calendar and todo callbacks in `App.tsx` are the initial adapters. To replace one with another local integration, map a successful user interaction to the corresponding `recordHabitSignal` code. Keep titles, identifiers, and content out of that interface. The detector in `server/proactive/habitCoach.mjs` accepts an injectable clock and local store path. Run `npm run test:proactive-watch` to exercise several days in a temporary profile, or `npx playwright test tests/e2e/habit-coach.spec.ts` for the dashboard flow.
+
 ## Configuration
 
 The normal setup path is Settings > Model Access in the app. Developers can also

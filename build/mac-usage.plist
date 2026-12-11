@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+  <key>NSCameraUsageDescription</key><string>Jasper uses the camera when you start a preview or ask it to inspect an image.</string>
   <key>NSMicrophoneUsageDescription</key><string>Jasper uses the microphone for the voice or recording feature you start. Mac Voice recognizes speech on this Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Jasper uses on-device speech recognition to turn spoken Mac Voice commands into text.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Jasper asks Apple Calendar for your schedule, adds events you confirm, and uses System Events for the Mac controls you request.</string>
 </dict></plist>

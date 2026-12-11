@@ -4,6 +4,15 @@ import { normalizeWebSearchQuery, plainAnswer, WEB_SEARCH_ANSWER_MAX_LENGTH } fr
 const MAX_BYTES = 48 * 1024;
 const MAX_ARTICLES = 3;
 
+export async function backupSearchRoute(hasOpenAIKey, router, approvedDestination) {
+  const route = hasOpenAIKey ? { provider: 'openai' } : await router.routeFor('brain');
+  if (!hasOpenAIKey && (route?.needsSetup || !CLI_SUBSCRIPTION_PROVIDERS.includes(route?.provider))) return null;
+  if (approvedDestination && approvedDestination !== route.provider) {
+    throw new Error('The search provider changed. Ask Jasper to search again to review the new destination.');
+  }
+  return route;
+}
+
 async function lookupArticles(query, fetchImpl) {
   const url = new URL('https://en.wikipedia.org/w/api.php');
   url.search = new URLSearchParams({
@@ -39,11 +48,11 @@ async function lookupArticles(query, fetchImpl) {
 
 // Used after primary search routes are unavailable. Only the explicitly chosen CLI summarizes
 // reference material. Citations come from retrieved page IDs, never from model-generated URLs.
-export async function searchCliReferences(query, router, fetchImpl = globalThis.fetch) {
+export async function searchCliReferences(query, router, fetchImpl = globalThis.fetch, selectedRoute) {
   const question = normalizeWebSearchQuery(query);
   if (!question) throw new Error('Search query is required.');
-  const route = await router.routeFor('brain');
-  if (route?.needsSetup || !CLI_SUBSCRIPTION_PROVIDERS.includes(route?.provider)) {
+  const route = selectedRoute || await backupSearchRoute(false, router);
+  if (!route) {
     throw new Error('Reference search needs a selected CLI login or a configured web search provider.');
   }
   const articles = await lookupArticles(question, fetchImpl);

@@ -44,7 +44,7 @@ function runExport(ok, ref = 'HEAD') {
 try {
   init(source);
   init(out);
-  for (const file of ['scripts/public-mirror-export.mjs', 'scripts/private-release-markers.mjs',
+  for (const file of ['scripts/public-mirror-export.mjs', 'scripts/private-release-markers.mjs', 'scripts/work-brain-release-guard.mjs',
     '.dev/bin/dev-secret-scan', '.dev/lib/dev-pipeline.sh']) {
     fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
     fs.copyFileSync(path.join(root, file), path.join(source, file));

@@ -21,6 +21,8 @@ import type { VoiceAccess } from './utils/setupCliConsent';
 import { LazyLocalCliVoiceService } from './services/lazyLocalCliVoiceService';
 import { LazyOpenAIRealtimeService } from './services/lazyOpenAIRealtimeService';
 import type { JarvisOrbActivity } from './components/JarvisOrb';
+import { HabitCoachPanel } from './components/HabitCoachPanel';
+import { recordHabitSignal } from './utils/habitCoach';
 import { AgentOpsWidget, CalendarWidget, CallAssistWidget, EmailPriorityWidget, MeetingRecorderWidget, TasksWidget, VisionWidget } from './components/Widgets';
 import { ProductExpansionWidget, TASKS_CHANGED_EVENT } from './components/ProductExpansionWidget';
 import { Terminal } from './components/Terminal';
@@ -33,6 +35,8 @@ import { GeminiLiveRefusalNotice } from './components/GeminiLiveRefusalNotice';
 import { FirstRunSetupWizard } from './components/FirstRunSetupWizard';
 import { AiProviderSetupPanel } from './components/AiProviderSetupPanel';
 import { CleanInstallEvidencePanel } from './components/CleanInstallEvidencePanel';
+import { runPermissionedAction } from './utils/permissionPrompt';
+import { useAutomaticCliDiscovery } from './components/MacAccessPanel';
 import { AdminControlsPanel } from './components/AdminControlsPanel';
 import { AiModelsPanel } from './components/AiModelsPanel';
 import { MacControlPanel } from './components/MacControlPanel';
@@ -40,11 +44,12 @@ import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { executeConnectorTool } from './utils/extensions';
 import { executeWidgetTool } from './utils/widgetBoard';
 import { connectorStatusForVoice, executeBrowserTool, executeSubAgentTool, fetchWidgetToolOutput, startWidgetBoardSync } from './utils/assistantExtras';
-import { CommandBar } from './components/experience/CommandBar';
-import WorkBrainOverlay, { closeWorkBrain, openWorkBrain } from './components/WorkBrainOverlay';
+import { builtInCapabilityAnswer } from './knowledge/jasperCapabilities';
+import { CommandBar, openCommandBar } from './components/experience/CommandBar';
+import WorkBrainOverlay, { closeWorkBrain, openWorkBrain, isWorkBrainOpen } from './components/WorkBrainOverlay';
 import { executeWorkBrainTool } from './utils/workBrainVoice';
 import { OffboardingPanel } from './components/OffboardingPanel';
-import { notifyError, notifyInfo } from './components/Notifications';
+import { notifyError, notifyInfo, useOwnedConfirmation } from './components/Notifications';
 import { CalendarEvent, CallAssistStatus, ConnectionState, GestureCommandEvent, GesturePointerEvent, HudManifest, HudSegmentKey, ReminderItem, TodoItem, ToolName, VisualData, VisionFrameMeta } from './types';
 import { DEFAULT_VOICE, DEFAULT_VOICE_PROFILE_ID, DEFAULT_VOICE_PROVIDER, ELEVENLABS_DEFAULT_VOICE_ID, ELEVENLABS_SPAM_CALLER_VOICE_ID, GEMINI_LIVE_25_MODEL, GEMINI_LIVE_31_MODEL, GEMINI_LIVE_VOICE_OPTIONS, GEMINI_TEXT_BRAIN_MODEL, GEMINI_TEXT_MODEL, IS_OPENAI_CONTEST_BUILD, JASPER_TIMEZONE, OPENAI_IMAGE_MODEL, OPENAI_REALTIME_VOICE, OPENAI_REALTIME_VOICE_OPTIONS, OPENAI_TEXT_MODEL, VOICE_PROFILES, getVoiceProfile } from './constants';
 import { useLogs } from './hooks/useLogs';
@@ -61,8 +66,8 @@ import { executeWebSearch, executeImageGeneration, executeOpenAIImageGeneration,
 import { IMAGE_CONFIRMATION_REPLY, IMAGE_PREFERENCES_EVENT, IMAGE_SIZE_KEY, getImageProvider, getImageSize, setImageSize as saveImageSizePreference, usesOpenAIForImages, type ImageSize } from './utils/imagePreferences';
 import { LOCAL_AGENT_URL, executeComputerAction, executeLocalAgentAction } from './utils/computerAgent';
 import type { TerminalApprovalMode } from './utils/computerAgent';
-import { executeMacControl } from './utils/macControl';
-import { executeFilesTool } from './utils/userFiles';
+import { executeMacControl, matchDirectMacCommand } from './utils/macControl';
+import { documentCommand, executeFilesTool } from './utils/userFiles';
 import { playEarcon } from './utils/earcons';
 import { commandAfterWakeMatch, findWakeMatch, hasExplicitSleepCommand, normalizeVoiceCommand } from './utils/wakePhrases';
 import { DEFAULT_WAKE_COMMAND_GRACE_MS, WakeHandoffCoordinator, shouldAcknowledgeBareWake } from './utils/wakeHandoff.js';
@@ -80,7 +85,7 @@ import { OPENAI_REALTIME_MODEL_UNAVAILABLE_TITLE, OPENAI_REALTIME_QUOTA_ERROR_TI
 import { createYouTubeCommand, createYouTubeViewportData, type YouTubePlaybackCommandType } from './utils/youtube';
 import { recordJasperDiagnostic, readJasperDiagnostics } from './utils/diagnostics';
 import { buildAgentMissionComputerAction, classifyAgentMissionRequest, shouldBlockAgentMissionWorkflowRequest, type AgentMissionRoute } from './utils/agentMissionRouter';
-import { DASHBOARD_VIEW_LABELS, dashboardViewFromToolCall, dashboardViewFromUserText } from './utils/dashboardRouting';
+import { DASHBOARD_VIEW_LABELS, dashboardCommand, dashboardPage, dashboardViewFromToolCall, dashboardViewFromUserText } from './utils/dashboardRouting';
 import { HomeIntercomNoSpeechError, recordHomeIntercomReply } from './utils/homeIntercomReply';
 
 const MORNING_INTRO_SRC = '/audio/morning-intro.mp3';
@@ -89,10 +94,6 @@ const VoiceFirstOrbMode = React.lazy(async () => {
   return { default: module.VoiceFirstOrbMode };
 });
 const StreamCohostPanel = React.lazy(() => import('./components/StreamCohostPanel').then(module => ({ default: module.StreamCohostPanel })));
-const FloatingHudLayer = React.lazy(async () => {
-  const module = await import('./components/FloatingHudLayer');
-  return { default: module.FloatingHudLayer };
-});
 const SemiHeadlessLayer = React.lazy(() => import('./components/SemiHeadlessLayer').then(module => ({ default: module.SemiHeadlessLayer })));
 const GestureControlPanel = React.lazy(async () => {
   const module = await import('./components/GestureControlPanel');
@@ -301,7 +302,7 @@ const MORNING_GREETING_HISTORY_LIMIT = 16;
 const MORNING_GREETING_SYNC_TIMEOUT_MS = 8000;
 const MORNING_WAKE_CONTEXT_PRELOAD_TTL_MS = 120000;
 // No calendar names: the helper then reads the calendars chosen for this Mac
-// (JASPER_MACOS_CALENDAR_DEFAULT_NAMES), or its best guess when none are set.
+// (JASPER_MACOS_CALENDAR_DEFAULT_NAMES), or all accounts when none are set.
 const MACOS_CALENDAR_NAMES: string[] = [];
 const MAC_CALENDAR_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -905,8 +906,10 @@ const buildWeatherContextSearchQuery = (query: string, weatherLocation?: string)
 };
 
 export default function App() {
+  useAutomaticCliDiscovery();
   // --- Hooks & State ---
   const { logs, addLog } = useLogs();
+  const { confirm: confirmSearch } = useOwnedConfirmation();
 
   // Home widget board: load it from the JASPER folder and keep saving it there.
   // If the helper is not running yet, try again every 30 seconds until it is.
@@ -1048,6 +1051,12 @@ export default function App() {
   const [googleCalendarToken, setGoogleCalendarToken] = useState<string | null>(null);
   const [macOSCalendars, setMacOSCalendars] = useState<MacOSCalendarSource[]>([]);
   const [isMacCalendarConnected, setIsMacCalendarConnected] = useState(false);
+  const [macCalendarNotice, setMacCalendarNotice] = useState('');
+  const macCalendarNoticeRef = useRef('');
+  const reportMacCalendarNotice = (message: string) => {
+    macCalendarNoticeRef.current = message;
+    setMacCalendarNotice(message);
+  };
   // Auth Modal State
   const [isClientIdModalOpen, setIsClientIdModalOpen] = useState(false);
   const calendarConnectCancelRef = useRef<(() => void) | null>(null);
@@ -1078,6 +1087,7 @@ export default function App() {
     addLog(`Orb Mode: ${enabled ? 'ENGAGED' : 'DASHBOARD RESTORED'}`, 'SYSTEM');
   }, [addLog, isSimpleOrbMode, stopLiveCaptions]);
   const clearMainViewport = useCallback(() => {
+    if (cameraPendingAttemptRef.current !== null) window.dispatchEvent(new Event('jasper-stop-visual-capture'));
     cameraAttemptRef.current += 1;
     cameraPendingAttemptRef.current = null;
     hudBaseVisualDataRef.current = null;
@@ -1293,6 +1303,7 @@ export default function App() {
   const workflowMonitorFailureCountsRef = useRef<Map<string, number>>(new Map());
   const notificationPollTimerRef = useRef<number | null>(null);
   const notificationAnnouncingRef = useRef(false);
+  const notificationPollInFlightRef = useRef(false);
   const notificationLastFailureLogAtRef = useRef(0);
   const notificationPollCallbackRef = useRef<(() => Promise<void>) | null>(null);
   const callAssistRecognitionRef = useRef<any>(null);
@@ -1941,8 +1952,9 @@ export default function App() {
 	      }, 100);
 	  };
 
-  const routeDashboardTo = (view: DashboardViewId, reason: string, options: { exitOrbMode?: boolean } = {}) => {
+  const routeDashboardTo = (view: DashboardViewId, reason: string, options: { exitOrbMode?: boolean; userNavigation?: boolean } = {}) => {
       if (dashboardViewRef.current !== view) {
+          if (options.userNavigation && view === 'calendar') recordHabitSignal('calendar');
           dashboardViewRef.current = view;
           setDashboardView(view);
           addLog(`Dashboard Route: ${DASHBOARD_VIEW_LABELS[view]} (${reason}).`, 'SYSTEM');
@@ -1967,7 +1979,47 @@ export default function App() {
       }
   };
 
+  const dashboardSnapshot = {
+      setup: isFirstRunSetupOpen, events: events.length,
+      openTasks: todos.filter(item => item.status !== 'complete').length,
+      reminders: reminders.filter(item => item.status !== 'complete').length,
+      camera: isVisionActive, screen: Boolean(lastScreenFrame),
+  };
+  const dashboardStateRef = useRef(dashboardSnapshot);
+  dashboardStateRef.current = dashboardSnapshot;
+
+  const operateDashboard = (args: { operation?: string; view?: string }) => {
+      const state = dashboardStateRef.current;
+      if (args.operation === 'navigate') {
+          const view = dashboardPage(args.view);
+          if (!view) return 'Choose a dashboard page: ' + Object.values(DASHBOARD_VIEW_LABELS).join(', ') + '.';
+          if (state.setup) return 'Setup is open. Finish it or choose Later to open the dashboard.';
+          closeWorkBrain();
+          routeDashboardTo(view, 'requested navigation', { exitOrbMode: true });
+          return 'Opened ' + DASHBOARD_VIEW_LABELS[view] + '.';
+      }
+      if (args.operation !== 'state') return 'Choose state or navigate.';
+      if (state.setup) return 'Setup is open.';
+      if (isWorkBrainOpen()) return 'Work Brain is open.';
+      if (isSimpleOrbModeRef.current) return 'Orb mode is open.';
+      const view = dashboardViewRef.current;
+      const details: Partial<Record<DashboardViewId, string>> = {
+          overview: state.events + ' calendar events loaded. ' + state.openTasks + ' open tasks.',
+          calendar: state.events + ' calendar events loaded.',
+          tasks: state.openTasks + ' open tasks and ' + state.reminders + ' reminders.',
+          display: 'The display is showing ' + visualDataRef.current.type + '.',
+          vision: 'Camera ' + (state.camera ? 'on.' : 'off.') + (state.screen ? ' A screen snapshot is available.' : ''),
+          settings: 'Voice, AI, connections, privacy and Mac control are available here.',
+      };
+      return ['You are on ' + DASHBOARD_VIEW_LABELS[view] + '.', details[view]].filter(Boolean).join(' ');
+  };
+
   const routeDashboardForUserText = (text: string) => {
+      const command = dashboardCommand(text);
+      if (command) {
+          if (command.operation === 'navigate') operateDashboard(command);
+          return;
+      }
       const view = dashboardViewFromUserText(text);
       if (view) routeDashboardFromVoice(view, 'voice intent');
   };
@@ -2301,6 +2353,20 @@ export default function App() {
     return videoElement;
   };
 
+  const activeCameraSession = useRef('');
+  const cameraExpiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    const onRevoked = () => { if (isVisionActiveRef.current || cameraPendingAttemptRef.current !== null) stopCamera(); };
+    window.addEventListener('jasper-stop-visual-capture', onRevoked);
+    return () => {
+      window.removeEventListener('jasper-stop-visual-capture', onRevoked);
+      onRevoked();
+    };
+  }, []);
+  const endCameraSession = (id: string) => {
+    if (id) void executeLocalAgentAction('stop_vision_session', { sessionId: id }, 7000)
+      .catch(error => addLog('Camera session: ' + error.message, 'SYSTEM'));
+  };
   const startCamera = async () => {
     const attempt = ++cameraAttemptRef.current;
     cameraPendingAttemptRef.current = attempt;
@@ -2321,7 +2387,21 @@ export default function App() {
             return true;
         }
 
-        const stream = await navigator.mediaDevices.getUserMedia({ 
+        let session;
+        try {
+            session = await runPermissionedAction('start_vision_session', { source: 'camera', scope: 'camera', analysisMode: 'general' }, 'Use your camera for a visible Jasper vision session.', 10000);
+        } catch (error) {
+            if (attempt === cameraAttemptRef.current) cameraFailureRef.current = error instanceof Error ? error.message : 'Camera access was declined.';
+            return false;
+        }
+        const id = session.visionSession?.id || '';
+        if (attempt !== cameraAttemptRef.current) { endCameraSession(id); return false; }
+        endCameraSession(activeCameraSession.current);
+        clearTimeout(cameraExpiry.current);
+        activeCameraSession.current = id;
+        const expiry = Date.parse(session.visionSession?.expiresAt);
+        if (Number.isFinite(expiry)) cameraExpiry.current = setTimeout(() => { if (activeCameraSession.current === id) stopCamera(); }, Math.max(0, expiry - Date.now()));
+        const stream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 1280 }, height: { ideal: 720 } } 
         });
         if (attempt !== cameraAttemptRef.current) {
@@ -2351,6 +2431,9 @@ export default function App() {
         return true;
     } catch (e) {
         if (attempt !== cameraAttemptRef.current) return false;
+        clearTimeout(cameraExpiry.current);
+        endCameraSession(activeCameraSession.current);
+        activeCameraSession.current = '';
         const failure = describeCameraFailure(e);
         cameraFailureRef.current = failure.message;
         addLog(`Optical Sensors: UNAVAILABLE (${failure.kind})`, 'SYSTEM');
@@ -2366,6 +2449,9 @@ export default function App() {
   };
 
   const stopCamera = () => {
+    clearTimeout(cameraExpiry.current);
+    endCameraSession(activeCameraSession.current);
+    activeCameraSession.current = '';
     cameraAttemptRef.current += 1;
     cameraPendingAttemptRef.current = null;
     recordJasperDiagnostic('camera:stop_requested', {
@@ -2402,21 +2488,8 @@ export default function App() {
   };
 
 	  const toggleVision = async () => {
-      if (!isVisionActiveRef.current && cameraPendingAttemptRef.current === null) {
-        const attempt = ++cameraAttemptRef.current;
-        cameraPendingAttemptRef.current = attempt;
-        await executeLocalAgentAction('start_vision_session', {
-          source: 'camera',
-          scope: 'camera',
-          analysisMode: 'general',
-        }, 7000).catch(error => addLog(`Vision Session: ${error?.message || 'could not register camera session'}`, 'SYSTEM'));
-        if (attempt !== cameraAttemptRef.current) return;
-        await enterCameraInspectionMode();
-      } else {
-        stopCamera();
-        await executeLocalAgentAction('stop_vision_session', {}, 7000)
-          .catch(error => addLog(`Vision Session Stop: ${error?.message || 'could not stop server session'}`, 'SYSTEM'));
-      }
+      if (!isVisionActiveRef.current && cameraPendingAttemptRef.current === null) await enterCameraInspectionMode();
+      else stopCamera();
 	  };
 
   const waitForVideoReady = async (videoElement: HTMLVideoElement, timeoutMs = 4000) => {
@@ -2722,10 +2795,7 @@ export default function App() {
 
   const captureScreenSnapshots = async (mode: VisionFrameMeta['mode'], maxDisplays = 3): Promise<ScreenCaptureImage[]> => {
     const maxEdge = mode === 'detail' || mode === 'ocr' ? 1920 : 1440;
-    const result = await executeLocalAgentAction('capture_screens', {
-        maxDisplays,
-        maxEdge,
-    }, SCREEN_CAPTURE_TIMEOUT_MS);
+    const result = await runPermissionedAction('capture_screens', { maxDisplays, maxEdge }, 'Take a snapshot of up to ' + maxDisplays + ' displays.', SCREEN_CAPTURE_TIMEOUT_MS);
     const screens = Array.isArray(result.screens) ? result.screens : [];
     const normalizedScreens = screens
         .map((screen: any, index: number): ScreenCaptureImage => ({
@@ -2758,7 +2828,8 @@ export default function App() {
     return normalizedScreens;
   };
 
-  const previewScreenSnapshots = async () => {
+  // Returns '' on success, otherwise the failure shown on the dashboard.
+  const previewScreenSnapshots = async (): Promise<string> => {
     beginProcessing();
     setVisualData({ type: 'searching' });
     addLog('Screen Snapshot: preview capture requested.', 'SYSTEM');
@@ -2774,6 +2845,7 @@ export default function App() {
             })),
         });
         addLog(`Screen Snapshot: ${screens.length} monitor${screens.length === 1 ? '' : 's'} captured.`, 'SYSTEM');
+        return '';
     } catch (e: any) {
         const message = e?.message || 'Screen capture failed.';
         setVisualData({
@@ -2784,6 +2856,7 @@ export default function App() {
             },
         });
         addLog(`Screen Snapshot Failed: ${message}`, 'SYSTEM');
+        return message;
     } finally {
         endProcessing();
     }
@@ -3624,9 +3697,40 @@ export default function App() {
   };
 
 		  const sendTextCommand = (text: string) => {
+		    if (connectionStateRef.current !== ConnectionState.CONNECTED && builtInCapabilityAnswer(text)) return false;
 		    // Typed commands and commands spoken with the wake phrase arrive here,
 		    // not through the live transcript.
 		    noteLanguageRequest(text);
+            if (/^(?:(?:hey )?jasper[, ]+)?(?:please )?(?:open|choose|pick) (?:a |an )?(?:word )?(?:document|file)[.!?]?$/i.test(text.trim())) {
+                openCommandBar('choose document');
+                return true;
+            }
+            const file = documentCommand(text);
+            if (file) {
+                void executeFilesTool(file, addLog).then(message => {
+                    notifyInfo(message, 'Documents');
+                    addLog(message, 'JARVIS');
+                    if (connectionStateRef.current === ConnectionState.CONNECTED) speakScripted(message);
+                });
+                return true;
+            }
+            const navigation = dashboardCommand(text);
+            if (navigation) {
+                const message = operateDashboard(navigation);
+                notifyInfo(message, "Jasper");
+                addLog(message, "JARVIS");
+                if (connectionStateRef.current === ConnectionState.CONNECTED) speakScripted(message);
+                return true;
+            }
+            const quickMac = matchDirectMacCommand(text);
+            if (quickMac) {
+                void executeMacControl({ command: quickMac.command, ...quickMac.args }, addLog).then(message => {
+                    notifyInfo(message, 'Mac control');
+                    addLog(message, 'JARVIS');
+                    if (connectionStateRef.current === ConnectionState.CONNECTED) speakScripted(message);
+                });
+                return true;
+            }
 		    if (shouldHandleMorningBriefingReadRequest(text)) {
 		        void runMorningBriefingReadout(text, 'text');
 		        return true;
@@ -4002,7 +4106,7 @@ export default function App() {
 	      const endValue = String(event.endDate || startValue);
 	      const formatted = formatMacOSCalendarDate(startValue, Boolean(event.isAllDay));
 	      return {
-	          id: `macos:${event.id || `${event.calendarId || 'calendar'}:${startValue}`}`,
+	          id: `macos:${event.calendarId || 'calendar'}:${event.id || ''}:${startValue}`,
 	          title: event.title || '(No title)',
 	          time: formatted.time,
 	          date: `${formatted.date}${event.calendarName ? ` · ${event.calendarName}` : ''}`,
@@ -4019,7 +4123,7 @@ export default function App() {
 	  const syncMacOSCalendarEvents = async (options: { updateState?: boolean; connect?: boolean; throwOnError?: boolean } = {}): Promise<CalendarEvent[]> => {
 	      if (macCalendarSyncRef.current) {
 	          addLog('Mac-Cal: Sync already running...', 'SYSTEM');
-	          return macCalendarSyncRef.current.catch(error => { if (options.throwOnError) throw error; return []; });
+	          return macCalendarSyncRef.current.catch(error => { if (options.throwOnError) throw error; return eventsRef.current.filter(event => event.source === 'macos'); });
 	      }
 
 	      const syncPromise = (async (): Promise<CalendarEvent[]> => {
@@ -4046,24 +4150,31 @@ export default function App() {
 	              const localEvents = Array.isArray(result.events)
 	                  ? result.events.map(mapMacOSCalendarEvent)
 	                  : [];
-	              const scannedCalendarCount = Number(result.selectedCalendarCount || calendars.length);
+	              const scannedCalendarCount = Number(result.selectedCalendarCount ?? calendars.length);
 	              const skippedCalendarCount = Number(result.skippedCalendarCount || 0);
 	              const missingCalendarNames = Array.isArray(result.missingCalendarNames) ? result.missingCalendarNames : [];
 	              setMacOSCalendars(calendars);
-	              if (options.connect || calendars.length > 0) setIsMacCalendarConnected(true);
+	              setIsMacCalendarConnected(calendars.length > 0);
+                  const unread = Number(result.unreadCalendarCount ?? result.failedCalendars?.length ?? 0);
+                  reportMacCalendarNotice(result.partial
+                      ? `Mac Calendar sync is incomplete. ${scannedCalendarCount} calendars were read${unread ? ` and ${unread} could not be checked` : ''}. Sync again to retry.`
+                      : calendars.length ? '' : 'Apple Calendar returned no calendars on this Mac.');
 	              if (updateState) setEvents(mergeCalendarEvents(localEvents));
 	              addLog(`Mac-Cal: Synced ${localEvents.length} events from ${scannedCalendarCount} local calendars${skippedCalendarCount > 0 ? ` (${calendars.length} connected)` : ''} in ${Math.round(performance.now() - readStartedAt)}ms (${Math.round(performance.now() - syncStartedAt)}ms total).`, 'SYSTEM');
 	              if (missingCalendarNames.length > 0) addLog(`Mac-Cal: Missing requested calendars: ${missingCalendarNames.join(', ')}.`, 'SYSTEM');
 	              return localEvents;
 	          } catch (e: any) {
-	              addLog(`Mac-Cal Read Failed after ${Math.round(performance.now() - syncStartedAt)}ms: ${e.message}`, 'SYSTEM');
+	              const detail = String(e?.message || 'Try syncing again.').split(' (action=')[0];
+                  reportMacCalendarNotice(`Mac Calendar sync failed. ${detail}`);
+                  setIsMacCalendarConnected(false);
+                  addLog(`Mac-Cal Read Failed after ${Math.round(performance.now() - syncStartedAt)}ms: ${e.message}`, 'SYSTEM');
 	              throw e;
 	          }
 	      })();
 
 	      macCalendarSyncRef.current = syncPromise;
 	      try {
-	          return await syncPromise.catch(error => { if (options.throwOnError) throw error; return []; });
+	          return await syncPromise.catch(error => { if (options.throwOnError) throw error; return eventsRef.current.filter(event => event.source === 'macos'); });
 	      } finally {
 	          if (macCalendarSyncRef.current === syncPromise) macCalendarSyncRef.current = null;
 	      }
@@ -4072,7 +4183,7 @@ export default function App() {
 	  const syncConnectedCalendarEvents = async (): Promise<CalendarEvent[]> => {
 	      const sources: Promise<CalendarEvent[]>[] = [];
 	      if (googleCalendarToken) sources.push(syncGoogleCalendarEvents(googleCalendarToken, { updateState: false }));
-	      if (isMacCalendarConnected || !googleCalendarToken) sources.push(syncMacOSCalendarEvents({ updateState: false, connect: !googleCalendarToken }));
+	      if (isMacCalendarConnected || macCalendarNoticeRef.current || !googleCalendarToken) sources.push(syncMacOSCalendarEvents({ updateState: false }));
 
 	      if (sources.length === 0) {
 	          setEvents([]);
@@ -4283,12 +4394,15 @@ export default function App() {
 
   const handleSetupStartCamera = async () => {
     routeDashboardTo('vision', 'setup:camera-test', { exitOrbMode: true });
-    await startCamera();
+    if (!await startCamera()) throw new Error(cameraFailureRef.current || 'The camera did not start. Check Camera in Allow Mac access, then try again.');
+    return 'Camera test started.';
   };
 
   const handleSetupPreviewScreen = async () => {
     routeDashboardTo('vision', 'setup:screen-test', { exitOrbMode: true });
-    await previewScreenSnapshots();
+    const failure = await previewScreenSnapshots();
+    if (failure) throw new Error(failure);
+    return 'Screen test worked. Jasper captured your screen.';
   };
 
   const handleSetupConnectGmail = async () => {
@@ -4434,6 +4548,7 @@ export default function App() {
         notes,
         source: 'ui',
     });
+    recordHabitSignal('addTodo');
     addLog(`Todo Added: ${title}`, 'SYSTEM');
     await refreshTasks(true);
   };
@@ -4452,6 +4567,7 @@ export default function App() {
   const completeTodoFromUi = async (id: string) => {
     try {
         await executeLocalAgentAction('complete_todo', { id });
+        recordHabitSignal('completeTodo');
         addLog(`Todo Completed: ${id}`, 'SYSTEM');
         await refreshTasks(true);
     } catch (e: any) {
@@ -4773,7 +4889,7 @@ export default function App() {
       return imgResult.text;
   };
 
-		  const handleToolCallCore = async (name: string, args: any) => {
+		  const handleToolCallCore = async (name: string, args: any, turnSignal?: AbortSignal) => {
 	    clearActiveIdleTimeout();
 	    routeDashboardForToolCall(name, args);
 	    if (name === ToolName.UPDATE_HUD_DISPLAY) {
@@ -4819,9 +4935,9 @@ export default function App() {
 	            case ToolName.READ_CALENDAR:
 	                const syncedEvents = await syncConnectedCalendarEvents();
 	                if (syncedEvents.length === 0) {
-	                    return "No upcoming calendar events were found.";
+	                    return macCalendarNoticeRef.current || "No upcoming calendar events were found.";
 	                }
-                return `Upcoming calendar events: ${syncedEvents.map(evt => `${evt.title} at ${evt.time} on ${evt.date}`).join('; ')}`;
+                return `${macCalendarNoticeRef.current ? `${macCalendarNoticeRef.current} ` : ''}Upcoming calendar events: ${syncedEvents.map(evt => `${evt.title} at ${evt.time} on ${evt.date}`).join('; ')}`;
 
             case ToolName.COMPUTER_ACTION:
                 const computerActionName = String(args?.action || '');
@@ -4879,7 +4995,11 @@ export default function App() {
 	            case ToolName.STOP_MORNING_INTRO:
 	                return stopMorningIntroSong(true);
 
+            case ToolName.DASHBOARD:
+                return operateDashboard(args);
+
             case ToolName.OPEN_APP:
+                if (String(args.appName || '').trim().toLowerCase() === 'codex') return executeMacControl({ command: 'codex_draft' }, addLog);
                 return executeComputerAction({ action: 'open_app', appName: args.appName }, addLog, { terminalApprovalMode });
 
             case ToolName.MAC_CONTROL: {
@@ -5048,7 +5168,14 @@ export default function App() {
                 const searchResult = await executeWebSearch(
                     searchApiKey,
                     searchQuery,
-                    addLog
+                    addLog,
+                    (provider, query) => confirmSearch({
+                        title: `Search the web with ${provider}?`,
+                        message: `Allow Jasper to send this query to ${provider} for one web search.`,
+                        preview: query,
+                        confirmLabel: 'Search once',
+                        cancelLabel: 'Cancel',
+                    }, turnSignal),
                 );
 
                 if (searchResult.visualData) {
@@ -5114,7 +5241,7 @@ export default function App() {
     }
   };
 
-  const handleToolCall = async (name: string, args: any) => {
+  const handleToolCall = async (name: string, args: any, turnSignal?: AbortSignal) => {
     const startedAt = performance.now();
     recordJasperDiagnostic('tool_call:start', {
       name,
@@ -5122,7 +5249,7 @@ export default function App() {
       camera: cameraDiagnosticState(),
     });
     try {
-      const result = await handleToolCallCore(name, args);
+      const result = await handleToolCallCore(name, args, turnSignal);
       const resultSummary = summarizeToolResult(result);
       recordJasperDiagnostic(resultSummary.failed ? 'tool_call:operation_failed_result' : 'tool_call:success', {
         name,
@@ -5552,6 +5679,7 @@ export default function App() {
 
 	  const shouldDeferNotificationAnnouncement = () => (
 	      notificationAnnouncingRef.current ||
+	      window.speechSynthesis?.speaking ||
 	      connectionStateRef.current === ConnectionState.CONNECTING ||
 	      returningToWakeRef.current ||
 	      isProcessing ||
@@ -5653,14 +5781,14 @@ export default function App() {
       }
   };
 
-  const speakHomeIntercomLocally = (text: string) => new Promise<void>((resolve, reject) => {
+  const speakNotificationLocally = (text: string) => new Promise<void>((resolve, reject) => {
       if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
           reject(new Error('The Mac local speech engine is unavailable.'));
           return;
       }
 
       const utterance = new SpeechSynthesisUtterance(text);
-      const voices = window.speechSynthesis.getVoices();
+      const voices = window.speechSynthesis.getVoices().filter(voice => voice.localService);
       utterance.voice = voices.find(voice => /^en-GB\b/i.test(voice.lang))
           || voices.find(voice => /^en\b/i.test(voice.lang))
           || null;
@@ -5686,10 +5814,20 @@ export default function App() {
 
 	      notificationAnnouncingRef.current = true;
 	      let startedSessionForNotification = false;
+	      let resumeWakeAfterLocalAlert = false;
 
 	      try {
 	          addLog(`Notification Wake: ${notification.source} / ${notification.type}`, 'SYSTEM');
 	          clearActiveIdleTimeout();
+	          if (notification.source === 'proactive_watch' && connectionStateRef.current !== ConnectionState.CONNECTED) {
+	              // A one-way alert can speak without opening a conversation or microphone.
+	              resumeWakeAfterLocalAlert = wakeSession.isRunning();
+	              if (resumeWakeAfterLocalAlert) await stopWakeListener(true);
+	              await withTimeout(speakNotificationLocally(spokenText), NOTIFICATION_ANNOUNCEMENT_TIMEOUT_MS,
+	                  'The Mac local speech engine timed out.');
+	              await completeJasperNotification(notification, 'announced');
+	              return;
+	          }
 	          if (isHomeIntercomNotification(notification)) {
 	              stopWakeListener(true);
 	              if (connectionStateRef.current === ConnectionState.CONNECTED) {
@@ -5702,7 +5840,7 @@ export default function App() {
 	              try {
 	                  addLog('Home Intercom: speaking with the Mac local voice.', 'SYSTEM');
 	                  await withTimeout(
-	                      speakHomeIntercomLocally(spokenText),
+	                      speakNotificationLocally(spokenText),
 	                      NOTIFICATION_ANNOUNCEMENT_TIMEOUT_MS,
 	                      'The Mac local speech engine timed out.',
 	                  );
@@ -5758,7 +5896,8 @@ export default function App() {
               return;
           }
 	          const retryCount = Number(notification.metadata?.retryCount || 0) + 1;
-	          const retryableVoiceFailure = /voice session|not ready|session was not ready|could not open/i.test(message);
+	          const retryableVoiceFailure = /voice session|not ready|could not open|local speech engine/i.test(message);
+              if (notification.source === 'proactive_watch' && /local speech engine timed out/i.test(message)) window.speechSynthesis?.cancel();
 	          if (retryableVoiceFailure && retryCount <= 3) {
 	              const retryDelayMs = Math.min(60000, 10000 * retryCount);
 	              const announceAt = new Date(Date.now() + retryDelayMs).toISOString();
@@ -5806,7 +5945,7 @@ export default function App() {
 	                      void startWakeListener();
 	                  }
 	              }, HOME_INTERCOM_WAKE_REARM_DELAY_MS);
-	          } else if (isHomeIntercom) {
+	          } else if (isHomeIntercom || resumeWakeAfterLocalAlert) {
 	              window.setTimeout(() => {
 	                  if (
 	                      !notificationAnnouncingRef.current
@@ -5832,7 +5971,8 @@ export default function App() {
 	  };
 
 	  const pollJasperNotifications = async () => {
-	      if (shouldDeferNotificationAnnouncement()) return;
+	      if (notificationPollInFlightRef.current || shouldDeferNotificationAnnouncement()) return;
+	      notificationPollInFlightRef.current = true;
 
 	      try {
 	          const result = await executeLocalAgentAction('claim_notifications', { channel: 'voice', limit: 1 }, 5000);
@@ -5842,13 +5982,20 @@ export default function App() {
               notifications = Array.isArray(intercom.notifications) ? intercom.notifications : [];
           }
 	          if (notifications.length === 0) return;
-	          await announceJasperNotification(notifications[0] as JasperNotification);
+	          const next = notifications[0] as JasperNotification;
+	          if (next.source === 'proactive_watch' && shouldDeferNotificationAnnouncement()) {
+	              await completeJasperNotification(next, 'pending');
+	              return;
+	          }
+	          await announceJasperNotification(next);
 	      } catch (error: any) {
 	          const now = Date.now();
 	          if (now - notificationLastFailureLogAtRef.current > NOTIFICATION_FAILURE_LOG_INTERVAL_MS) {
 	              notificationLastFailureLogAtRef.current = now;
 	              addLog(`Notification Poll Failed: ${error?.message || 'local agent unavailable'}`, 'SYSTEM');
 	          }
+	      } finally {
+	          notificationPollInFlightRef.current = false;
 	      }
 	  };
 
@@ -7001,7 +7148,8 @@ export default function App() {
       const view: DashboardViewId = requestedView === 'settings' && anchor && SETTINGS_ANCHOR_SECTIONS[anchor]
           ? SETTINGS_ANCHOR_SECTIONS[anchor]
           : requestedView as DashboardViewId;
-      routeDashboardTo(view, 'command bar', { exitOrbMode: true });
+      closeWorkBrain();
+      routeDashboardTo(view, 'command bar', { exitOrbMode: true, userNavigation: true });
       if (!anchor) return;
       let attempts = 0;
       const reveal = () => {
@@ -7125,7 +7273,7 @@ export default function App() {
       <LiveVoiceLevel>{liveAudioLevel => (<JasperExperienceRoot
         voiceNotice={voiceRefusalNotice}
         view={dashboardView}
-        onViewChange={(view) => routeDashboardTo(view, 'presence navigation')}
+        onViewChange={view => routeDashboardTo(view, 'presence navigation', { userNavigation: true })}
         events={events}
         todos={todos}
         reminders={reminders}
@@ -7138,6 +7286,7 @@ export default function App() {
               isGoogleCalendarConnected={!!googleCalendarToken}
               isMacCalendarConnected={isMacCalendarConnected}
               macCalendarCount={macOSCalendars.length}
+              macCalendarNotice={macCalendarNotice}
               isMinimized={isSchedulePanelMinimized}
               onToggleMinimized={() => setIsSchedulePanelMinimized(value => !value)}
               isGoogleCalendarAvailable={process.env.JASPER_GOOGLE_DEVELOPER_SETUP === '1'}
@@ -7147,18 +7296,21 @@ export default function App() {
             />
           ),
           tasks: (
-            <TasksWidget
-              todos={todos}
-              reminders={reminders}
-              isLoading={tasksLoading}
-              isMinimized={isTaskMatrixMinimized}
-              onToggleMinimized={() => setIsTaskMatrixMinimized(value => !value)}
-              onRefresh={() => refreshTasks()}
-              onAddTodo={addTodoFromUi}
-              onAddReminder={addReminderFromUi}
-              onCompleteTodo={completeTodoFromUi}
-              onCompleteReminder={completeReminderFromUi}
-            />
+            <div className="space-y-4">
+              <TasksWidget
+                todos={todos}
+                reminders={reminders}
+                isLoading={tasksLoading}
+                isMinimized={isTaskMatrixMinimized}
+                onToggleMinimized={() => setIsTaskMatrixMinimized(value => !value)}
+                onRefresh={() => refreshTasks()}
+                onAddTodo={addTodoFromUi}
+                onAddReminder={addReminderFromUi}
+                onCompleteTodo={completeTodoFromUi}
+                onCompleteReminder={completeReminderFromUi}
+              />
+              <HabitCoachPanel />
+            </div>
           ),
           email: <EmailPriorityWidget className="h-full min-h-0" />,
           vision: <>
@@ -7446,18 +7598,14 @@ export default function App() {
         orbActivity={orbActivity}
         orbWakePulse={orbWakePulse}
         onOrbPrimaryAction={handleOrbPrimaryAction}
-        onSubmitTextCommand={sendTextCommand}
+        onSubmitTextCommand={text => {
+          if (!sendTextCommand(text) && builtInCapabilityAnswer(text)) openCommandBar(text);
+        }}
         onOpenSetup={openFirstRunSetup}
         setupComplete={setupComplete}
         onVoiceProfileChange={handleVoiceProfileChange}
         onVoiceModuleChange={handleVoiceModuleChange}
         onImageSizeChange={changeImageSize}
-        classicOverlay={(
-          <React.Suspense fallback={null}><FloatingHudLayer
-            compactDashboardHud
-            gesturePointerEventHandlerRef={gesturePointerEventHandlerRef}
-          /></React.Suspense>
-        )}
       />)}
       </LiveVoiceLevel>
 

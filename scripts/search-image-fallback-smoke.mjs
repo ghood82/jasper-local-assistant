@@ -293,14 +293,10 @@ assert.equal(searchFailureText(new Error('Gemini is over quota, and the fallback
   'Search unavailable. Gemini is over quota, and the fallback search request through the local agent also failed: OpenAI is not set up.');
 assert.match(searchFailureText(new Error('Gemini is over quota, and the fallback search request through the local agent also failed: Unknown or unsupported action: openai_web_search')),
   /does not have the backup web search yet\. It needs restarting/);
-for (const policyMessage of [
-  'openai_web_search needs explicit permission. Ask the user to confirm, then retry with confirmed: true, or change its policy in Jasper Connections.',
-  'openai_web_search is disabled in Jasper Connections.',
-]) {
-  const said = searchFailureText(new Error(`Gemini is over quota, and the fallback search request through the local agent also failed: ${policyMessage}`));
-  assert.match(said, /the backup web search is switched off or set to ask first\. To allow it, change Provider Data in Admin Controls\.$/);
-  assert.doesNotMatch(said, /confirmed: true|Jasper Connections/);
-}
+assert.equal(searchFailureText(new Error('openai_web_search needs explicit permission.')),
+  'The backup web search needs your permission in Jasper.');
+assert.match(searchFailureText(new Error('openai_web_search is disabled in Jasper Connections.')),
+  /the backup web search is switched off\. To allow it, change Provider Data in Admin Controls\.$/);
 assert.equal(searchFailureText(apiError(400, 'INVALID_ARGUMENT', 'Request contains an invalid argument: SECRET-LOOKING-DETAIL')), 'Search unavailable. Gemini could not complete this search.', 'Gemini\'s own words are not read out');
 assert.equal(searchFailureText(undefined), 'Search unavailable. Gemini could not complete this search.');
 assert.ok(searchFailureText(new Error(`x also failed: ${'y'.repeat(2000)}`)).length < 360, 'a long provider message is cut short');
@@ -462,7 +458,7 @@ await check('the backup search switched off in Provider Data: the user is told w
     gemini: async () => { throw searchOverQuota(); },
     agent: async () => { throw new Error('openai_web_search is disabled in Jasper Connections. (action=openai_web_search, requestId=x)'); },
   });
-  assert.equal(result.text, 'Search unavailable. Gemini could not run this search, and the backup web search is switched off or set to ask first. To allow it, change Provider Data in Admin Controls.');
+  assert.equal(result.text, 'Search unavailable. Gemini could not run this search, and the backup web search is switched off. To allow it, change Provider Data in Admin Controls.');
   assert.deepEqual(result.visualData, { type: 'none' });
 });
 

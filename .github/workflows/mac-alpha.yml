@@ -34,6 +34,12 @@ jobs:
       - name: Package Jasper Alpha (.app + .zip)
         run: npm run package:alpha:mac -- --arch=${{ matrix.arch }}
 
+      - name: Check the installed dashboard on the runner architecture
+        if: (runner.arch == 'ARM64' && matrix.arch == 'arm64') || (runner.arch == 'X64' && matrix.arch == 'x64')
+        env:
+          JASPER_SMOKE_TEST_DISPLAY: '1'
+        run: node scripts/alpha-package-smoke.mjs --require-clean-source --release-branch="$GITHUB_REF_NAME"
+
       - name: Create .dmg
         run: npm run release:alpha:mac:dmg -- --arch=${{ matrix.arch }}
 

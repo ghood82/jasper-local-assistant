@@ -25,7 +25,7 @@ try {
   await fs.mkdir(project, { recursive: true });
   await fs.mkdir(path.join(storage, '.jasper'), { recursive: true });
   await fs.mkdir(outside, { recursive: true });
-  await fs.writeFile(path.join(home, 'Downloads', "Alan Campbell's four-week trial scope draft.md"), '# Scope\n\nWeek one: discovery.\n');
+  await fs.writeFile(path.join(home, 'Downloads', "Jordan Lee's project scope draft.md"), '# Scope\n\nWeek one: discovery.\n');
   await fs.writeFile(path.join(home, 'Downloads', 'Clients', 'Acme', 'acme scope notes.txt'), 'Acme notes');
   await fs.writeFile(path.join(home, 'Downloads', '.private', 'hidden.txt'), 'hidden');
   await fs.writeFile(path.join(home, 'Downloads', 'passwords.txt'), 'hunter2');
@@ -60,14 +60,14 @@ try {
   const downloads = await files.listFiles({ path: 'downloads' });
   assert.equal(downloads.ok, true, downloads.message);
   const names = downloads.files.map(file => file.name);
-  assert(names.includes("Alan Campbell's four-week trial scope draft.md"));
+  assert(names.includes("Jordan Lee's project scope draft.md"));
   assert(!names.includes('.private'), 'hidden folders are not listed');
   assert.equal(downloads.files.find(file => file.name === 'passwords.txt').readable, false, 'secret-looking files are not offered as readable');
   assert.equal(downloads.files.find(file => file.name === 'photo.heic').readable, false);
 
-  const found = await files.listFiles({ query: 'alan campbell scope' });
+  const found = await files.listFiles({ query: 'jordan lee scope' });
   assert.equal(found.ok, true, found.message);
-  assert.deepEqual(found.files.map(file => file.path), ["Downloads/Alan Campbell's four-week trial scope draft.md"]);
+  assert.deepEqual(found.files.map(file => file.path), ["Downloads/Jordan Lee's project scope draft.md"]);
   const nested = await files.listFiles({ query: 'acme scope', path: 'Downloads' });
   assert.deepEqual(nested.files.map(file => file.path), ['Downloads/Clients/Acme/acme scope notes.txt']);
   const hiddenSearch = await files.listFiles({ query: 'hidden' });
@@ -78,7 +78,7 @@ try {
   assert.equal(linkSearch.files.length, 0, 'search does not follow links out of the folders');
 
   // Reading.
-  const read = await files.readFile({ path: "~/Downloads/Alan Campbell's four-week trial scope draft.md" });
+  const read = await files.readFile({ path: "~/Downloads/Jordan Lee's project scope draft.md" });
   assert.equal(read.ok, true, read.message);
   assert.equal(read.text, '# Scope\n\nWeek one: discovery.');
   assert.equal(read.truncated, false);

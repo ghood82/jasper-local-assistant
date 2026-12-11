@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { executeLocalAgentAction } from '../../utils/computerAgent';
 import { executeMacControl, friendlyAgentError, matchQuickMacCommand, type QuickMacCommand } from '../../utils/macControl';
+import { executeFilesTool } from '../../utils/userFiles';
+import { dashboardCommand, DASHBOARD_VIEW_LABELS } from '../../utils/dashboardRouting';
+import { builtInCapabilityAnswer, capabilityInstructions } from '../../knowledge/jasperCapabilities';
 import { playEarcon } from '../../utils/earcons';
 
 export const OPEN_COMMAND_BAR_EVENT = 'jasper-command-bar-open';
@@ -16,11 +19,13 @@ const DESTINATIONS: Destination[] = [
   { id: 'brain', label: 'AI & keys — add an API key and choose the AI', keywords: 'ai keys api key model access connect ai brain' },
   { id: 'brain#ai-models', label: 'AI Models — choose a model for each part of Jasper', keywords: 'ai models brain claude openai gemini ollama groq openrouter provider llm' },
   { id: 'connectors#connectors', label: 'Connectors & plugins', keywords: 'connections connectors plugins apps accounts gmail wave teams' },
+  { id: 'trust#mac-permissions', label: 'Mac permissions', keywords: 'permission full disk access automation accessibility screen recording camera microphone CLI checks' },
   { id: 'tools#mac-control', label: 'Mac Control — what Jasper can do on your Mac', keywords: 'mac control computer permissions accessibility automation sounds' },
   { id: 'work-brain', label: 'Work Brain — your 3D map of people, projects and tools', keywords: 'work brain neural work map knowledge graph mind map people projects meetings neurons' },
   { id: 'overview', label: 'Overview', keywords: 'home overview today' },
   { id: 'calendar', label: 'Calendar', keywords: 'calendar schedule events meetings' },
   { id: 'tasks', label: 'Tasks & reminders', keywords: 'tasks todos reminders' },
+  { id: 'tasks#habit-coach', label: 'Habit Coach', keywords: 'habit habits coach routines' },
   { id: 'inbox', label: 'Inbox', keywords: 'email inbox gmail mail' },
   { id: 'memory', label: 'Memory', keywords: 'memory remember vault notes' },
   { id: 'voice', label: 'Voice & personality', keywords: 'voice talk speech personality microphone' },
@@ -40,6 +45,7 @@ const FUN: Fun[] = [
 
 type Item =
   | { kind: 'mac'; key: string; title: string; subtitle: string; quick: QuickMacCommand }
+  | { kind: 'document'; key: string; title: string; subtitle: string }
   | { kind: 'ask'; key: string; title: string; subtitle: string; text: string }
   | { kind: 'go'; key: string; title: string; subtitle: string; destination: string }
   | { kind: 'fun'; key: string; title: string; subtitle: string; fun: string };
@@ -85,7 +91,8 @@ export function CommandBar({ onAsk, onNavigate }: CommandBarProps) {
     }
     restoreFocusRef.current = document.activeElement as HTMLElement | null;
     setText(initial);
-    setResult(null);
+    const answer = builtInCapabilityAnswer(initial);
+    setResult(answer ? { tone: 'info', text: answer } : null);
     setSelected(0);
     setOpen(true);
     playEarcon('open', 0.05);
@@ -127,16 +134,22 @@ export function CommandBar({ onAsk, onNavigate }: CommandBarProps) {
   const items = useMemo<Item[]>(() => {
     const query = text.trim();
     const lower = query.toLowerCase();
+    const picker: Item = { kind: 'document', key: 'picker', title: 'Open document…', subtitle: 'Choose a file on this Mac' };
+    const canChoose = Boolean((window as any).jasperDesktop?.chooseDocument);
     if (!query) {
       return [
+        ...(canChoose ? [picker] : []),
         ...STARTERS.map(quick => ({ kind: 'mac' as const, key: `mac-${quick.label}`, title: quick.label, subtitle: quick.hint, quick })),
         { kind: 'fun' as const, key: 'fun-surprise', title: 'Surprise me', subtitle: 'Just for fun', fun: 'surprise' },
       ];
     }
     const list: Item[] = [];
+    if (canChoose && /^(?:(?:choose|pick|open) (?:a |an )?)?(?:document|file)$/i.test(query)) list.push(picker);
     const fun = FUN.find(item => item.test.test(lower));
     if (fun) list.push({ kind: 'fun', key: `fun-${fun.id}`, title: fun.label, subtitle: 'Just for fun', fun: fun.id });
-    const quick = matchQuickMacCommand(query);
+    const navigation = dashboardCommand(query);
+    if (navigation?.view) list.push({ kind: 'go', key: 'dashboard-match', title: DASHBOARD_VIEW_LABELS[navigation.view], subtitle: 'Open in Jasper', destination: navigation.view });
+    const quick = navigation ? null : matchQuickMacCommand(query);
     if (quick) list.push({ kind: 'mac', key: 'mac-match', title: quick.label, subtitle: `${quick.hint} · runs right away`, quick });
     list.push({ kind: 'ask', key: 'ask', title: `Ask Jasper “${query}”`, subtitle: 'Jasper can answer, remember, or do it for you', text: query });
     for (const destination of DESTINATIONS) {
@@ -175,13 +188,18 @@ export function CommandBar({ onAsk, onNavigate }: CommandBarProps) {
       hide();
       return;
     }
+    const answer = builtInCapabilityAnswer(question);
+    if (answer) {
+      setResult({ tone: 'info', text: answer });
+      return;
+    }
     // No live voice session: answer here with the user's chosen quick-answers model.
     setBusy(true);
     setResult(null);
     try {
       const response = await executeLocalAgentAction('ai_complete', {
         component: 'brain',
-        system: 'You are Jasper, a warm, witty, and concise Mac assistant. Answer in plain text in a few sentences.',
+        system: 'You are Jasper, a warm, witty, and concise Mac assistant. Answer in plain text in a few sentences.\n' + capabilityInstructions,
         prompt: question,
         maxTokens: 1200,
       });
@@ -204,6 +222,17 @@ export function CommandBar({ onAsk, onNavigate }: CommandBarProps) {
 
   const run = async (item: Item | undefined) => {
     if (!item || busy) return;
+    if (item.kind === 'document') {
+      const bridge = (window as any).jasperDesktop;
+      if (!bridge?.chooseDocument) { setResult({ tone: 'attention', text: 'Give Jasper a document filename, or use the picker in the installed Mac app.' }); return; }
+      setBusy(true);
+      try {
+        const path = await bridge.chooseDocument();
+        if (path) setResult({ tone: 'info', text: await executeFilesTool({ operation: 'open', path }) });
+      } catch (error) { setResult({ tone: 'attention', text: friendlyAgentError(error) }); }
+      finally { setBusy(false); }
+      return;
+    }
     if (item.kind === 'go') {
       onNavigate(item.destination);
       hide();
@@ -280,7 +309,7 @@ export function CommandBar({ onAsk, onNavigate }: CommandBarProps) {
         {result && (
           <div
             role="status"
-            className="mx-3 mb-2 rounded-[14px] px-4 py-3 jx-body"
+            className="mx-3 mb-2 max-h-[42vh] overflow-y-auto rounded-[14px] px-4 py-3 jx-body"
             style={{
               background: result.tone === 'attention' ? 'color-mix(in srgb, var(--jx-orange) 14%, transparent)' : 'var(--jx-fill)',
               whiteSpace: 'pre-wrap',

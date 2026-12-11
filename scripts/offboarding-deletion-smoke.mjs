@@ -36,10 +36,13 @@ try {
     const runtime = path.join(roots.runtimeRoot, '.jasper-autonomy');
     await fs.mkdir(runtime);
     const history = path.join(runtime, 'proactive-watch.json');
+    const coach = path.join(runtime, 'habit-coach.json');
+    await fs.writeFile(coach, '{}');
     await fs.writeFile(history, JSON.stringify({ enabled: false }));
     await stage(['runtime_state']);
     await apply(manager);
     await assert.rejects(fs.access(history), { code: 'ENOENT' });
+    await assert.rejects(fs.access(coach), { code: 'ENOENT' });
   });
   await fixture(async ({ roots, env, manager, privateFile, stage }) => {
     await saveAppConfig({ pendingStorageSwitch: { root: '/not-used' } }, env);

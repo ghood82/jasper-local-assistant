@@ -36,11 +36,12 @@ globalThis.window = {
   SpeechRecognition: Recognition, SpeechSynthesisUtterance: Utterance,
   speechSynthesis: { getVoices: () => [], speak: item => utterances.push(item), cancel() {} },
 };
-function fixture(Service = LocalCliVoiceService, options = {}) {
+function fixture(Service = LocalCliVoiceService, options = {}, respondToTool) {
   const service = new Service();
   const events = { transcripts: [], disconnects: [], tools: [], ready: 0 };
-  const connect = () => service.connect('', '', null, () => {}, async (tool, args) => {
+  const connect = () => service.connect('', '', null, () => {}, async (tool, args, signal) => {
     events.tools.push({ tool, args });
+    if (respondToTool) return respondToTool(signal);
     return 'Fixture result';
   }, info => events.disconnects.push(info), undefined, (...args) => events.transcripts.push(args), undefined,
   { ...options, onReady: () => events.ready++ });
@@ -132,6 +133,19 @@ assert.equal(service.isAssistantAudioActive(), true);
 utterances.at(-1).onend();
 assert.equal(service.isAssistantAudioActive(), false);
 
+// Spoken product questions work even when the model and helper are unavailable.
+globalThis.fixtureHelper = async () => { throw new Error('Unexpected model call for a capability answer'); };
+const capabilityVoice = fixture();
+const capabilityReady = capabilityVoice.connect();
+await next();
+const capabilityMic = recognizers.at(-1);
+capabilityMic.onstart();
+await capabilityReady;
+capabilityMic.onresult(heard('What can you do?'));
+await next();
+assert.match(utterances.at(-1).text, /Proactive Watch.*Habit Coach/);
+await capabilityVoice.service.disconnect();
+
 for (const directive of [
   { tool: 'files', args: { operation: 'write', confirmed: true } },
   { tool: 'memoryAction', args: { action: 'create_memory', query: 'test' } },
@@ -157,4 +171,42 @@ await next();
 assert.equal(events.tools.length, 2);
 assert.equal(utterances.at(-1).text, 'Direct response');
 await service.disconnect();
-console.log('Mac Voice startup, device, cancellation, echo, and lookup checks passed.');
+{
+  const desktop = fixture();
+  const startup = desktop.connect();
+  recognizers.at(-1).onstart();
+  await startup;
+  for (const [phrase, tool, args] of [
+    ['Navigate to the home screen', 'dashboard', { operation: 'navigate', view: 'overview' }],
+    ['Open Codex and enter Review Q4', 'macControl', { command: 'codex_draft', text: 'Review Q4' }],
+    ['Open Codex and type summarize the Q4 budget spreadsheet', 'macControl', { command: 'codex_draft', text: 'summarize the Q4 budget spreadsheet' }],
+    ['Open Codex notes.docx', 'files', { operation: 'open', target: 'Codex notes.docx' }],
+    ['Open the Codex document', 'files', { operation: 'open', target: 'Codex document' }],
+    ['Open Documents/Budget.docx', 'files', { operation: 'open', target: 'Documents/Budget.docx' }],
+    ['Change draft to ready in that Word document', 'files', { operation: 'edit', target: 'that Word document', findText: 'draft', replacement: 'ready' }],
+  ]) {
+    desktop.service.sendTextCommand(phrase);
+    await next();
+    assert.deepEqual(desktop.events.tools.at(-1), { tool, args }, phrase);
+  }
+  await desktop.service.disconnect();
+}
+for (const interrupt of ['disconnect', 'new question']) {
+  let approval;
+  const check = fixture(LocalCliVoiceService, {}, signal => {
+    approval = signal;
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve('Web search canceled.'), { once: true }));
+  });
+  const connected = check.connect();
+  recognizers.at(-1).onstart();
+  await connected;
+  globalThis.fixtureHelper = async () => ({ text: '{"tool":"performGoogleSearch","args":{"query":"fixture history"}}' });
+  check.service.sendTextCommand('Search for fixture history');
+  await next();
+  assert.equal(approval.aborted, false);
+  if (interrupt === 'disconnect') await check.service.disconnect();
+  else recognizers.at(-1).onresult({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: 'actually' } }] });
+  assert.equal(approval.aborted, true);
+  await check.service.disconnect();
+}
+console.log('Mac Voice startup, device, cancellation, echo, lookups, dashboard navigation, Codex and document commands passed.');

@@ -23,7 +23,7 @@ export function hostApprovalUnavailable() {
   return {
     ok: false,
     status: 'host_approval_unavailable',
-    message: 'This action needs native Mac authentication. Open a signed, packaged Jasper desktop app with its bundled authentication helper. Browser/development builds, missing helpers and unsupported Macs cannot authorize it. Your Mac handles its password; Jasper never collects it. Nothing was executed. A dashboard key or confirmed:true is not approval.',
+    message: 'This action needs Mac approval. In the installed Jasper app, open Settings › Privacy & permissions › Mac permissions and enable local Mac approvals if offered. Then review the request with your Mac password or Touch ID.',
   };
 }
 

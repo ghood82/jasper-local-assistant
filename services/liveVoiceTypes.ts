@@ -54,7 +54,7 @@ export interface LiveVoiceService {
     voiceName: string,
     elevenLabsConfig: ElevenLabsVoiceConfig | null,
     onLog: (msg: string, source: any) => void,
-    onToolCall: (name: string, args: any) => Promise<any>,
+    onToolCall: (name: string, args: any, turnSignal?: AbortSignal) => Promise<any>,
     onDisconnect: (info?: JarvisDisconnectInfo) => void,
     onAudioLevel?: (level: number) => void,
     onTranscript?: (role: 'user' | 'assistant', text: string) => void,

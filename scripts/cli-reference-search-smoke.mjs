@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { searchCliReferences } from '../server/cliReferenceSearch.mjs';
+import { backupSearchRoute, searchCliReferences } from '../server/cliReferenceSearch.mjs';
 
 const requests = [];
 const summaries = [];
@@ -24,6 +24,11 @@ const fetchImpl = async (url, options) => {
   assert.ok(options.signal instanceof AbortSignal);
   return Response.json(payload);
 };
+assert.equal(await backupSearchRoute(false, router, 'gemini-subscription'), route);
+assert.deepEqual(await backupSearchRoute(true, router, 'openai'), { provider: 'openai' });
+await assert.rejects(backupSearchRoute(false, router, 'openai'), /provider changed/);
+await assert.rejects(backupSearchRoute(true, router, 'gemini-subscription'), /provider changed/);
+assert.equal(requests.length, 0);
 const result = await searchCliReferences('  fixture\nquestion  ', router, fetchImpl);
 assert.equal(requests.length, 1);
 assert.equal(summaries.length, 1);

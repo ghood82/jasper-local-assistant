@@ -1,7 +1,8 @@
 import React from 'react';
 import { PersonalSettingsPanel } from './PersonalSettingsPanel';
+import { builtInCapabilityAnswer } from '../knowledge/jasperCapabilities';
 import { openCommandBar } from './experience/CommandBar';
-import { openWorkBrain } from './WorkBrainOverlay';
+import { controlWorkBrain, openWorkBrain, WORK_BRAIN_CHANGED_EVENT, WORK_BRAIN_CLOSED_EVENT } from './WorkBrainOverlay';
 import { ConnectionState, CalendarEvent, ReminderItem, SystemLog, TodoItem, VisualData, VisionFrameMeta } from '../types';
 import { CapabilityControlCenter, type CapabilityViewId } from './CapabilityControlCenter';
 import { JarvisOrb, RealisticEyeCSS, type JarvisOrbActivity, type RealisticEyeState } from './JarvisOrb';
@@ -10,6 +11,9 @@ import { useSemiHeadlessMode } from '../hooks/useSemiHeadlessMode';
 import { findSearchableView, isSettingsView, NAV_GROUPS, SETTINGS_SECTIONS, type SettingsSectionId } from './dashboardNavigation';
 import { GenerativeWidgetBoard } from './GenerativeWidgets';
 import { ConnectorChipRow, HelperAgentsCard, JasperBrowserCard } from './AssistantExtrasPanels';
+import { TodayHeadlinesCard } from './TodayHeadlinesCard';
+import { isWorkBrainTodoWidget } from '../utils/widgetBoard';
+import { fetchWorkBrainTodos, type WorkBrainTodo } from '../utils/workBrainVoice';
 
 export type DashboardViewId =
   | 'overview'
@@ -266,8 +270,8 @@ const visualLabel = (visualData: VisualData) => {
   return visualData.type.replace(/_/g, ' ');
 };
 
-const PanelFrame: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <section className={`jx-card min-h-0 overflow-hidden ${className}`}>
+const PanelFrame: React.FC<{ children: React.ReactNode; className?: string; label?: string }> = ({ children, className = '', label }) => (
+  <section aria-label={label} className={`jx-card min-h-0 overflow-hidden ${className}`}>
     {children}
   </section>
 );
@@ -289,6 +293,140 @@ const EmptyLine: React.FC<{ text: string }> = ({ text }) => (
 const FieldLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <span className="jx-section-label">{children}</span>
 );
+
+// --- Home To-dos card ---------------------------------------------------------
+// One card for everything open: Jasper's own tasks and reminders ("Priority"),
+// then the Work Brain's work to-dos ("Work"), read live through the same Work
+// Brain call as the voice tool's todos action.
+
+const PRIORITY_LIMIT = 3;
+const WORK_LIMIT = 5;
+const WORK_TODOS_REFRESH_MS = 5 * 60000;
+
+type WorkTodosState =
+  | { status: 'loading' }
+  | { status: 'unavailable' }
+  | { status: 'ready'; total: number; todos: WorkBrainTodo[] };
+
+// The last answer, so coming back to Home shows it at once while it reloads.
+let lastWorkTodos: WorkTodosState = { status: 'loading' };
+
+// Reloads when the Work Brain changes or closes (to-dos may have been ticked
+// off in it), when Jasper comes back on screen, and every five minutes while
+// it is on screen.
+function useWorkBrainTodos(limit: number): WorkTodosState {
+  const [state, setState] = React.useState<WorkTodosState>(() => lastWorkTodos);
+  React.useEffect(() => {
+    let alive = true;
+    let running = false;
+    let again = false;
+    const load = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (running) { again = true; return; }
+      running = true;
+      try {
+        do {
+          again = false;
+          const result = await fetchWorkBrainTodos(limit);
+          lastWorkTodos = result.ok ? { status: 'ready', total: result.total, todos: result.todos } : { status: 'unavailable' };
+          if (alive) setState(lastWorkTodos);
+        } while (again && alive);
+      } finally {
+        running = false;
+      }
+    };
+    const reload = () => { void load(); };
+    reload();
+    const timer = window.setInterval(reload, WORK_TODOS_REFRESH_MS);
+    document.addEventListener('visibilitychange', reload);
+    window.addEventListener(WORK_BRAIN_CHANGED_EVENT, reload);
+    window.addEventListener(WORK_BRAIN_CLOSED_EVENT, reload);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', reload);
+      window.removeEventListener(WORK_BRAIN_CHANGED_EVENT, reload);
+      window.removeEventListener(WORK_BRAIN_CLOSED_EVENT, reload);
+    };
+  }, [limit]);
+  return state;
+}
+
+const shortDate = (ymd: string) => {
+  const date = new Date(`${ymd}T12:00:00`);
+  return Number.isNaN(date.getTime()) ? ymd : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+};
+
+const workTodoDetail = (todo: WorkBrainTodo) => [
+  todo.owner,
+  todo.overdue ? `Overdue since ${shortDate(todo.due)}` : todo.due ? `Due ${shortDate(todo.due)}` : 'No due date',
+].filter(Boolean).join(' · ');
+
+const TodoSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
+  const id = React.useId();
+  return (
+    <div role="group" aria-labelledby={id}>
+      <h4 id={id} className="jx-section-label mb-2 px-1">{title}</h4>
+      <div className="space-y-2">{children}</div>
+    </div>
+  );
+};
+
+const MoreLine: React.FC<{ count: number; where: string; onClick: () => void }> = ({ count, where, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="jx-caption block w-full rounded-[6px] px-1 py-0.5 text-left font-medium transition hover:opacity-80"
+    style={{ color: 'var(--jx-accent)' }}
+  >
+    +{count} more in {where}
+  </button>
+);
+
+const TodoTile: React.FC<{ title: string; detail: string; overdue?: boolean; onClick: () => void }> = ({ title, detail, overdue = false, onClick }) => (
+  <button type="button" onClick={onClick} className="jx-tile flex gap-3 px-3.5 py-3">
+    <span
+      className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-full"
+      style={{ border: `1.5px solid ${overdue ? 'var(--jx-orange)' : 'var(--jx-label-tertiary)'}` }}
+      aria-hidden="true"
+    />
+    <span className="min-w-0">
+      <span className="block truncate text-[14px] font-semibold">{title}</span>
+      <span className="jx-caption block truncate" style={overdue ? { color: 'var(--jx-orange)' } : undefined}>{detail}</span>
+    </span>
+  </button>
+);
+
+const HomeTodosCard: React.FC<{ priorityItems: (TodoItem | ReminderItem)[]; onOpenTasks: () => void }> = ({ priorityItems, onOpenTasks }) => {
+  const work = useWorkBrainTodos(WORK_LIMIT);
+  const priority = priorityItems.slice(0, PRIORITY_LIMIT);
+  const morePriority = priorityItems.length - priority.length;
+  const moreWork = work.status === 'ready' ? work.total - work.todos.length : 0;
+  const openWorkTodos = () => { void controlWorkBrain({ do: 'show', target: 'todos' }); };
+  return (
+    <PanelFrame label="To-dos">
+      <CardHeader title="To-dos" subtitle="Open tasks, reminders and work to-dos" />
+      <div className="space-y-4 px-4 pb-4 pt-2">
+        <TodoSection title="Priority">
+          {priority.map(item => (
+            <TodoTile key={item.id} title={item.title} detail={item.dueDate || 'No due date'} onClick={onOpenTasks} />
+          ))}
+          {!priority.length && <EmptyLine text="No open tasks or reminders." />}
+          {morePriority > 0 && <MoreLine count={morePriority} where="Tasks" onClick={onOpenTasks} />}
+        </TodoSection>
+        <TodoSection title="Work">
+          {work.status === 'loading' && <EmptyLine text="Checking the Work Brain…" />}
+          {work.status === 'unavailable' && <EmptyLine text="Work Brain to-dos aren’t available right now." />}
+          {work.status === 'ready' && work.todos.map((todo, index) => (
+            <TodoTile key={`${index}-${todo.text}`} title={todo.text} detail={workTodoDetail(todo)} overdue={todo.overdue} onClick={openWorkTodos} />
+          ))}
+          {work.status === 'ready' && !work.todos.length && <EmptyLine text="No open work to-dos." />}
+          {moreWork > 0 && <MoreLine count={moreWork} where="Work Brain" onClick={openWorkTodos} />}
+        </TodoSection>
+      </div>
+    </PanelFrame>
+  );
+};
 
 const SegmentedControls: React.FC<{ label: string; controls: (DashboardControl | DashboardModeControl)[] }> = ({ label, controls }) => (
   <div>
@@ -391,6 +529,15 @@ export const JasperDashboardShell: React.FC<JasperDashboardShellProps> = ({
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const [commandText, setCommandText] = React.useState('');
   const [dockExpanded, setDockExpanded] = React.useState(false);
+  const [workBrainDashError, setWorkBrainDashError] = React.useState('');
+
+  const handleOpenWorkBrainDashboard = React.useCallback(async () => {
+    setWorkBrainDashError('');
+    const result = await controlWorkBrain({ do: 'show', target: 'dashboard' });
+    if (!result.ok && result.code !== 'closed') {
+      setWorkBrainDashError('Could not open the Work Brain Dashboard directly. Try again or open the 3D map.');
+    }
+  }, []);
   // Recorder and call transcripts are opt-in on the Display view. Hidden until
   // asked for, so the viewport gets the room by default.
   const [transcriptsOpen, setTranscriptsOpen] = React.useState(() => {
@@ -424,7 +571,7 @@ export const JasperDashboardShell: React.FC<JasperDashboardShellProps> = ({
   const latestLog = logs.length ? logs[logs.length - 1] : null;
   const allNavItems = NAV_GROUPS.flatMap(group => group.items);
   const query = commandText.trim().toLowerCase();
-  const matchedView = query ? findSearchableView(query) : null;
+  const matchedView = query && !builtInCapabilityAnswer(query) ? findSearchableView(query) : null;
 
   const submitCommand = (event: React.FormEvent) => {
     event.preventDefault();
@@ -535,7 +682,7 @@ export const JasperDashboardShell: React.FC<JasperDashboardShellProps> = ({
   const heroStatusLine = `${
     providerConnected ? 'Connected and listening' : isWakeListening ? "Listening for 'Hey Jasper'" : 'Standing by'
   } · ${voiceProviderLabel}`;
-  const priorityItems = [...openTodos, ...openReminders].slice(0, 3);
+  const priorityItems = [...openTodos, ...openReminders];
   const wakeControl = assistantControls.find(control => /wake|hands/i.test(`${control.id} ${control.label}`)) || null;
   const orbControl = assistantControls.find(control => control.id === 'orb') || null;
   const primaryDockControls = PRIMARY_DOCK_CONTROL_IDS
@@ -560,42 +707,125 @@ export const JasperDashboardShell: React.FC<JasperDashboardShellProps> = ({
   const renderOverview = () => (
     <div className="grid gap-5">
       <PanelFrame>
-        <div className="flex flex-col items-center gap-2 px-6 py-8 text-center md:py-10">
-          <div className="my-10 flex shrink-0 justify-center scale-[1.2] transition hover:scale-[1.22] md:my-14 md:scale-[1.3] md:hover:scale-[1.32]">
-            <JarvisOrb
-              isActive={providerConnected}
-              isProcessing={isProcessing}
-              mode={appTheme}
-              audioLevel={audioLevel}
-              activity={eyeActivity}
-              wakePulse={orbWakePulse}
-              onActivate={onOrbPrimaryAction}
-            />
+        <div className="flex flex-col items-center gap-4 px-5 py-5 text-center md:flex-row md:justify-between md:px-6 md:py-5 md:text-left">
+          <div className="flex flex-col items-center gap-4 md:flex-row md:gap-5">
+            <div className="flex shrink-0 justify-center scale-[0.72] transition hover:scale-[0.76]">
+              <JarvisOrb
+                isActive={providerConnected}
+                isProcessing={isProcessing}
+                mode={appTheme}
+                audioLevel={audioLevel}
+                activity={eyeActivity}
+                wakePulse={orbWakePulse}
+                onActivate={onOrbPrimaryAction}
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="jx-large-title">{greeting}</h2>
+              <p className="jx-body jx-secondary mt-1 max-w-2xl">{heroStatusLine}</p>
+            </div>
           </div>
-          <h2 className="jx-large-title">{greeting}</h2>
-          <p className="jx-body jx-secondary max-w-2xl">{heroStatusLine}</p>
-          {!setupComplete && onOpenSetup ? (
-            <button type="button" onClick={onOpenSetup} className="jx-button mt-4" style={heroButtonStyle}>
-              Finish setup
-            </button>
-          ) : (
-            <button type="button" onClick={onOrbPrimaryAction} className="jx-button mt-4" style={heroButtonStyle}>
-              Talk to Jasper
-            </button>
-          )}
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-2.5 md:justify-end">
+            {!setupComplete && onOpenSetup ? (
+              <button type="button" onClick={onOpenSetup} className="jx-button" style={heroButtonStyle}>
+                Finish setup
+              </button>
+            ) : (
+              <button type="button" onClick={onOrbPrimaryAction} className="jx-button" style={heroButtonStyle}>
+                Talk to Jasper
+              </button>
+            )}
+          </div>
         </div>
       </PanelFrame>
 
+      <div className="grid gap-5 lg:grid-cols-2">
+        <PanelFrame className="flex flex-col justify-between">
+          <div>
+            <CardHeader
+              title="Work Brain Dashboard"
+              subtitle="To-dos, today’s meetings, project health, decisions, and risks"
+              action={(
+                <span
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-white"
+                  style={{ background: 'var(--jx-accent)' }}
+                  aria-hidden="true"
+                >
+                  <DashboardNavIcon id="overview" />
+                </span>
+              )}
+            />
+            <div className="px-5 pb-4 pt-2">
+              <p className="jx-caption text-[13px] leading-[1.45]">
+                Jump straight to your flat Work Brain Dashboard to tick off tasks, review meeting briefs, and check open risks—or open the 3D map.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="jx-caption">Jasper shortcuts:</span>
+                <button
+                  type="button"
+                  onClick={() => onViewChange('calendar')}
+                  className="jx-chip jx-chip-md transition hover:opacity-80"
+                >
+                  Calendar · {countLabel(events.length, 'event', 'events', 'none')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onViewChange('tasks')}
+                  className="jx-chip jx-chip-md transition hover:opacity-80"
+                >
+                  Jasper Tasks · {countLabel(openTodos.length + openReminders.length, 'open', 'open', 'none')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onViewChange('inbox')}
+                  className="jx-chip jx-chip-md transition hover:opacity-80"
+                >
+                  Inbox
+                </button>
+              </div>
+              {workBrainDashError && (
+                <div
+                  role="alert"
+                  className="jx-caption mt-3 rounded-[8px] px-3 py-1.5"
+                  style={{ background: 'color-mix(in srgb, var(--jx-orange) 14%, transparent)', color: 'var(--jx-label)' }}
+                >
+                  {workBrainDashError}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 border-t-[0.5px] border-[color:var(--jx-separator)] px-5 py-3.5">
+            <button
+              type="button"
+              onClick={() => { void handleOpenWorkBrainDashboard(); }}
+              className="jx-button"
+            >
+              Open Dashboard
+            </button>
+            <button
+              type="button"
+              onClick={() => openWorkBrain()}
+              className="jx-button jx-button-secondary"
+            >
+              3D Work Brain map
+            </button>
+          </div>
+        </PanelFrame>
+
+        <TodayHeadlinesCard />
+      </div>
+
       <ConnectorChipRow onOpenConnections={() => onViewChange('connectors')} />
 
-      <GenerativeWidgetBoard />
+      <GenerativeWidgetBoard hide={isWorkBrainTodoWidget} />
 
       <div className="grid items-start gap-5 empty:hidden md:grid-cols-2">
         <JasperBrowserCard />
         <HelperAgentsCard />
       </div>
 
-      <div className="grid gap-5 md:grid-cols-3">
+      {/* Top-aligned: the To-dos card is taller than its neighbours. */}
+      <div className="grid items-start gap-5 md:grid-cols-3">
         <PanelFrame>
           <CardHeader title="Up next" subtitle="Your next two events" />
           <div className="space-y-2 px-4 pb-4 pt-2">
@@ -612,21 +842,7 @@ export const JasperDashboardShell: React.FC<JasperDashboardShellProps> = ({
           </div>
         </PanelFrame>
 
-        <PanelFrame>
-          <CardHeader title="Priority work" subtitle="Top open todos and reminders" />
-          <div className="space-y-2 px-4 pb-4 pt-2">
-            {priorityItems.map(item => (
-              <button key={item.id} type="button" onClick={() => onViewChange('tasks')} className="jx-tile flex gap-3 px-3.5 py-3">
-                <span className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-full" style={{ border: '1.5px solid var(--jx-label-tertiary)' }} aria-hidden="true" />
-                <span className="min-w-0">
-                  <span className="block truncate text-[14px] font-semibold">{item.title}</span>
-                  <span className="jx-caption block truncate">{item.dueDate || 'No due date'}</span>
-                </span>
-              </button>
-            ))}
-            {!priorityItems.length && <EmptyLine text="No open todos or reminders." />}
-          </div>
-        </PanelFrame>
+        <HomeTodosCard priorityItems={priorityItems} onOpenTasks={() => onViewChange('tasks')} />
 
         <PanelFrame>
           <CardHeader title="System" subtitle="Voice, listening, and inputs" />

@@ -26,6 +26,161 @@ async function openClassicDashboard(page: Page, prepare?: (page: Page) => Promis
   return sidebar;
 }
 
+test('Jasper explains capabilities while asleep from the search bar and command bar', async ({ page }) => {
+  await openClassicDashboard(page, async p => {
+    await p.addInitScript(() => {
+      localStorage.setItem('jasper-voice-provider-mode', 'gemini-live-35-elevenlabs');
+    });
+  });
+  const search = page.getByRole('textbox', { name: 'Go to a section or ask Jasper' });
+  await search.fill('Hey Jasper, what can you do?');
+  await search.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Ask Jasper' });
+  const answer = dialog.getByRole('status');
+  await expect(answer).toContainText('Proactive Watch');
+  await expect(answer).toContainText('Habit Coach');
+  const input = dialog.getByLabel('Ask Jasper, or tell your Mac what to do');
+  for (const question of ['List all your capabilities', 'What are all your capabilities?', 'Give me a list of your capabilities']) {
+    await input.fill('What can you do?');
+    await input.press('Enter');
+    await expect(answer).toContainText('Ask for the full list');
+    await input.fill(question);
+    await input.press('Enter');
+    await expect(answer).toContainText('Stream Cohost');
+  }
+  await expect(answer).toContainText('HomeKit');
+  await input.fill('How does Habit Coach work?');
+  await input.press('Enter');
+  await expect(answer).toContainText('You approve each routine');
+});
+
+// --- Home To-dos card ---------------------------------------------------------
+// One card holds Jasper's open tasks and reminders ("Priority") and, under them,
+// the Work Brain's work to-dos ("Work"). A board card made by voice from the same
+// Work Brain list is left off Home, but stays saved exactly as it was.
+
+type WorkBrainAnswer = { total: number; todos: object[] } | 'down' | 'error';
+// Read on every request, so a test can change what the helper answers next.
+type HomeFixture = { todos?: object[]; reminders?: object[]; work: WorkBrainAnswer; board?: object[] };
+
+const openItem = (id: string, title: string, dueDate = '') => ({ id, title, priority: 1, dueDate, status: 'open' });
+const workTodo = (text: string, owner = '', due = '', overdue = false) => ({ text, owner, due, overdue, done: false, about: [], jira: '' });
+
+const SAVED_WORK_TODOS_CARD = {
+  id: 'work-to-dos', type: 'list', title: 'Work to-dos', source: 'workBrain.todos', updatedAt: '2026-12-01T09:00:00.000Z',
+  items: [{ label: 'Old saved to-do' }],
+  refresh: { toolId: 'workbrain/todos', argumentsJson: '{}', map: { labelKey: 'text' }, everyMinutes: 15 },
+};
+const SAVED_DEALS_CARD = {
+  id: 'open-deals', type: 'stat', title: 'Open deals', source: 'crm/count_deals', value: 4, updatedAt: '2026-12-01T09:00:00.000Z',
+  refresh: { toolId: 'crm/count_deals', argumentsJson: '{}', map: {}, everyMinutes: 15 },
+};
+
+async function openHome(page: Page, fixture: HomeFixture) {
+  const seen = { brainOps: [] as string[], widgetRefreshes: [] as string[] };
+  const sidebar = await openClassicDashboard(page, async prepared => {
+    if (fixture.board) await prepared.addInitScript(board => localStorage.setItem('jasper.widgetBoard.v1', JSON.stringify(board)), fixture.board);
+    await prepared.route('http://127.0.0.1:8787/action', async route => {
+      const { action, args } = route.request().postDataJSON() || {};
+      if (action === 'list_todos') return route.fulfill({ json: { ok: true, todos: fixture.todos || [] } });
+      if (action === 'list_reminders') return route.fulfill({ json: { ok: true, reminders: fixture.reminders || [] } });
+      if (action === 'widget_data') seen.widgetRefreshes.push(String(args?.toolId));
+      return route.abort();
+    });
+    await prepared.route('http://127.0.0.1:8787/work-brain/rpc', async route => {
+      const { op, args } = route.request().postDataJSON() || {};
+      seen.brainOps.push(`${op} ${JSON.stringify(args)}`);
+      if (fixture.work === 'down') return route.abort();
+      if (fixture.work === 'error') return route.fulfill({ status: 503, json: { ok: false, message: 'The Work Brain is paused for local data deletion.' } });
+      if (op === 'voice.todos') return route.fulfill({ json: { ok: true, overdue: 0, person: '', about: '', ...fixture.work } });
+      return route.abort();
+    });
+  });
+  const card = page.getByRole('region', { name: 'To-dos' });
+  await expect(card).toBeVisible();
+  return { sidebar, card, priority: card.getByRole('group', { name: 'Priority' }), work: card.getByRole('group', { name: 'Work' }), seen };
+}
+
+test('Home shows one To-dos card with Priority and Work sections, and leaves the Work Brain board card off Home', async ({ page, networkGuard }) => {
+  // The Work Brain page loads web fonts and its 3D libraries when it opens; the guard keeps them aborted.
+  networkGuard.intercept('fonts.gstatic.com', 'cdn.jsdelivr.net');
+  const fixture: HomeFixture = {
+    todos: [openItem('t1', 'Renew passport', '2026-12-12'), openItem('t2', 'Book dentist'), openItem('t3', 'Pay council tax'), openItem('t4', 'Call the plumber')],
+    reminders: [openItem('r1', 'Water the plants', '2026-12-11')],
+    work: {
+      total: 7,
+      todos: [
+        workTodo('Send Maya the risk notes', 'Maya', '2026-12-01', true),
+        workTodo('Review the HDP rollout plan', 'Alex', '2026-12-15'),
+        workTodo('Draft the Q1 roadmap'),
+        workTodo('Close the vendor contract', 'Sam'),
+        workTodo('Update the risk register', 'Alex'),
+      ],
+    },
+    board: [SAVED_WORK_TODOS_CARD, SAVED_DEALS_CARD],
+  };
+  const { sidebar, card, priority, work, seen } = await openHome(page, fixture);
+
+  // The old card is gone; the new one keeps its place beside Up next and System.
+  await expect(card.getByRole('heading', { name: 'To-dos', exact: true })).toBeVisible();
+  await expect(page.getByText('Priority work')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'System' })).toBeVisible();
+
+  // Priority: the first three open tasks and reminders, then a line to Tasks.
+  await expect(priority.getByRole('button')).toHaveText([/^Renew passport/, /^Book dentist/, /^Pay council tax/, '+2 more in Tasks']);
+  await expect(priority.getByRole('button', { name: /Renew passport/ })).toContainText('2026-12-12');
+
+  // Work: five Work Brain to-dos, overdue first, then a line to the Work Brain.
+  await expect(work.getByRole('button')).toHaveText([
+    /^Send Maya the risk notes/, /^Review the HDP rollout plan/, /^Draft the Q1 roadmap/, /^Close the vendor contract/, /^Update the risk register/, '+2 more in Work Brain',
+  ]);
+  await expect(work.getByRole('button', { name: /Send Maya the risk notes/ })).toContainText(/Maya · Overdue since/);
+  await expect(work.getByRole('button', { name: /Draft the Q1 roadmap/ })).toContainText('No due date');
+  expect(seen.brainOps).toContain('voice.todos {"limit":5}');
+
+  // The board keeps its other cards but not the Work Brain to-do list.
+  const board = page.getByRole('region', { name: 'Widgets from Jasper' });
+  await expect(board).toContainText('Open deals');
+  await expect(board).not.toContainText('Work to-dos');
+  await expect(page.getByText('Old saved to-do')).toHaveCount(0);
+  // Visible cards still refresh themselves; the hidden one is not touched.
+  await expect.poll(() => seen.widgetRefreshes).toContain('crm/count_deals');
+  expect(seen.widgetRefreshes).not.toContain('workbrain/todos');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('jasper.widgetBoard.v1') || '[]'));
+  expect(saved.find((widget: { id: string }) => widget.id === 'work-to-dos')).toEqual(SAVED_WORK_TODOS_CARD);
+
+  // "+N more" opens the place that holds the rest. To-dos ticked off in the
+  // Work Brain leave the Work list once it closes.
+  await work.getByRole('button', { name: '+2 more in Work Brain' }).click();
+  const brain = page.getByRole('dialog', { name: 'Work Brain' });
+  await expect(brain).toBeVisible();
+  fixture.work = { total: 1, todos: [workTodo('Review the HDP rollout plan', 'Alex', '2026-12-15')] };
+  await brain.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(brain).toBeHidden();
+  await expect(work.getByRole('button')).toHaveText([/^Review the HDP rollout plan/]);
+  await priority.getByRole('button', { name: '+2 more in Tasks' }).click();
+  await expect(sidebar.getByRole('button', { name: /^Tasks/ })).toHaveAttribute('aria-current', 'page');
+});
+
+test('each To-dos section has its own empty line', async ({ page }) => {
+  const { card, priority, work } = await openHome(page, { work: { total: 0, todos: [] }, board: [SAVED_WORK_TODOS_CARD] });
+  await expect(priority).toContainText('No open tasks or reminders.');
+  await expect(work).toContainText('No open work to-dos.');
+  await expect(card.getByText(/more in/)).toHaveCount(0);
+  // With only the Work Brain to-do card saved, Home shows no board at all.
+  await expect(page.getByRole('region', { name: 'Widgets from Jasper' })).toHaveCount(0);
+});
+
+for (const [failure, why] of [['down', 'the helper cannot be reached'], ['error', 'the Work Brain answers with an error']] as const) {
+  test(`the Work section says Work Brain to-dos are unavailable when ${why}, and Priority still works`, async ({ page }) => {
+    const { priority, work } = await openHome(page, { todos: [openItem('t1', 'Renew passport')], work: failure });
+    await expect(work).toContainText('Work Brain to-dos aren’t available right now.');
+    await expect(work.getByRole('button')).toHaveCount(0);
+    await expect(priority.getByRole('button')).toHaveText([/^Renew passport/]);
+  });
+}
+
 test('the sidebar is down to nine links with one Settings home', async ({ page }) => {
   const sidebar = await openClassicDashboard(page);
   await expect(sidebar.getByRole('button')).toHaveText(['Home', 'Calendar', 'Tasks', 'Inbox', 'Screen', 'Meetings', 'Calls', 'Settings', /^Activity\d*$/]);

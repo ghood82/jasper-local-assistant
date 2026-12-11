@@ -5,8 +5,8 @@ const { appendBoundedLog, rotateLogIfOversize } = require('../server/boundedLog.
 const { launchBarehands } = require('./barehandsLauncher.cjs');
 const { openBarehandsRender } = require('./barehandsRenderWindow.cjs');
 const { installMainProcessFailures, isTransientNetworkError, transientNetworkDetails } = require('./mainProcessFailures.cjs');
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, session, shell } = require('electron');
-const { spawn } = require('node:child_process');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, session, shell, desktopCapturer, systemPreferences, safeStorage } = require('electron');
+const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const http = require('node:http');
@@ -25,7 +25,8 @@ const readinessDiagnostics = require('./readinessDiagnostics.cjs');
 const { evaluationEnabled, sameOrigin, trustedFrame, mediaAllowed, redactEvaluationToken } = require('./barehandsSecurity.cjs');
 const barehandsEvaluation = evaluationEnabled(process.env, app.isPackaged);
 const { createAgentStartupRecovery } = require('./agent-startup-recovery.cjs');
-const { nativeAuthenticationEnabled, attachHostApprovalBridge, createNativeAuthenticator } = require('./nativeHostApproval.cjs');
+const { nativeAuthenticationEnabled, attachHostApprovalBridge, createNativeAuthenticator, macApprovalStatus, enrollLocalMacApproval } = require('./nativeHostApproval.cjs');
+const { createLocalMacApprovalConsent } = require('./localMacApprovalConsent.cjs');
 
 const APP_NAME = 'Jasper Alpha';
 const HOST = '127.0.0.1';
@@ -70,6 +71,102 @@ ipcMain.handle('jasper-dashboard-authority', event => {
 ipcMain.handle('jasper-client-key', event => {
   assertTrustedRenderer(event);
   return dashboardCapability ? crypto.createHmac('sha256', dashboardCapability).update('jasper-client-key-v1').digest('base64url') : '';
+});
+const { macPermissionStatus, openMacPermission, requestMacPermission, readOwnBundleId } = require('./macPermissions.cjs');
+// Runs only the fixed macOS tools the permission flow names (plutil, tccutil).
+function runSystemTool(file, args) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout: 10000, maxBuffer: 64 * 1024, env: { ...process.env, PATH: '/usr/bin:/bin' } }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || error.message).trim()));
+      else resolve({ stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+}
+let ownBundleId = null;
+function bundleId() {
+  if (!ownBundleId) ownBundleId = readOwnBundleId({ run: runSystemTool, execPath: process.execPath, packaged: app.isPackaged }).catch(() => '');
+  return ownBundleId;
+}
+let permissionRequestOpen = false;
+function hostReviewOptions(appRoot) {
+  return { appRoot, packaged: app.isPackaged, log,
+    localConsent: createLocalMacApprovalConsent(app.getPath('userData'), safeStorage) };
+}
+let localApprovalChanging = false;
+ipcMain.handle('jasper-mac-permissions', async event => {
+  assertTrustedRenderer(event);
+  if (process.platform !== 'darwin') return null;
+  return { ...macPermissionStatus(systemPreferences), ...await macApprovalStatus(hostReviewOptions(lastAppRoot)) };
+});
+ipcMain.handle('jasper-local-mac-approvals', async (event, enabled) => {
+  assertTrustedRenderer(event);
+  if (!nativeAuthenticationEnabled({ packaged: app.isPackaged }) || typeof enabled !== 'boolean') {
+    throw new Error('Use the installed Jasper Mac app to change local approvals.');
+  }
+  if (localApprovalChanging) throw new Error('Finish the open Mac approval first.');
+  localApprovalChanging = true;
+  try {
+    const options = hostReviewOptions(lastAppRoot);
+    if (enabled) return await enrollLocalMacApproval(options);
+    await options.localConsent.revoke();
+    return true;
+  } finally { localApprovalChanging = false; }
+});
+ipcMain.handle('jasper-open-mac-permission', (event, pane) => {
+  assertTrustedRenderer(event);
+  if (process.platform !== 'darwin') throw new Error('Mac permissions require macOS.');
+  return openMacPermission(pane, systemPreferences, shell);
+});
+ipcMain.handle('jasper-request-mac-permission', async (event, kind) => {
+  assertTrustedRenderer(event);
+  if (process.platform !== 'darwin') throw new Error('Mac permissions require macOS.');
+  if (permissionRequestOpen) throw new Error('Finish the open macOS request first.');
+  permissionRequestOpen = true;
+  try {
+    return await requestMacPermission(kind, { systemPreferences, desktopCapturer, shell, run: runSystemTool, bundleId, log });
+  } finally { permissionRequestOpen = false; }
+});
+// macOS applies a new Screen Recording grant only to a fresh process. The normal
+// quit path stops the helper first, then the app exits and reopens.
+ipcMain.handle('jasper-relaunch', event => {
+  assertTrustedRenderer(event);
+  app.relaunch();
+  app.quit();
+});
+ipcMain.handle('jasper-choose-document', async event => {
+  assertTrustedRenderer(event);
+  const choice = await dialog.showOpenDialog(mainWindow, {
+    title: 'Open a document', defaultPath: app.getPath('documents'), properties: ['openFile'],
+    filters: [{ name: 'Documents', extensions: ['docx', 'doc', 'pdf', 'rtf', 'odt', 'md', 'txt', 'csv', 'tsv'] }],
+  });
+  if (choice.canceled) return '';
+  const child = localAgent;
+  if (!ownsLocalAgent || !child?.connected) throw new Error('The Jasper helper is unavailable. Open Mac permissions to recover it.');
+  const id = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      child.off('message', receive);
+      child.off('exit', disconnected);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const disconnected = () => finish(new Error('The helper stopped. Choose the document again.'));
+    const receive = message => {
+      if (message?.kind === 'chosen-document' && message.id === id) finish(message.error ? new Error(message.error) : null, message.path);
+    };
+    const timer = setTimeout(() => finish(new Error('The file picker could not reach the Jasper helper.')), 8000);
+    child.once('exit', disconnected);
+    child.on('message', receive);
+    child.send({ kind: 'choose-document', id, path: choice.filePaths[0] }, error => { if (error) finish(error); });
+  });
+});
+ipcMain.handle('jasper-recover-helper', async event => {
+  assertTrustedRenderer(event);
+  if (await isAgentHealthy(3000)) return 'The installed helper is healthy.';
+  if (!app.isPackaged || !lastAppRoot || !activeUiUrl || app.isQuitting) return 'Open the installed Jasper app to recover its helper.';
+  const healthy = await ensureLocalAgent(lastAppRoot, activeUiUrl, Number(new URL(activeUiUrl).port), lastLogsDir, 8000);
+  return healthy ? 'Jasper’s helper recovered and passed its health check.' : 'The helper is still unavailable. Quit and reopen Jasper to run startup recovery.';
 });
 ipcMain.handle('jasper-quit', event => {
   assertTrustedRenderer(event);
@@ -119,6 +216,8 @@ function installApplicationMenu() {
           submenu: [
             { role: 'about', label: `About ${APP_NAME}` },
             { label: 'Check for Updates…', click: () => { void showUpdates(); } },
+            { label: 'Private Test Builds…', click: () => { void shell.openExternal('https://github.com/ghood82/JASPER2-main/actions/workflows/mac-alpha.yml')
+              .catch(error => log('Could not open the private builds page.', { message: error.message })); } },
             { type: 'separator' },
             { role: 'hide', label: `Hide ${APP_NAME}` },
             { role: 'hideOthers' },
@@ -1182,6 +1281,7 @@ function spawnLocalAgent(appRoot, uiUrl, uiPort, logsDir) {
       JASPER_AGENT_PORT: String(activeAgentPort),
       JASPER_AGENT_LOG_FILES: agentLogPath,
       JASPER_ALPHA_APP: '1',
+      JASPER_DESKTOP_SCREEN_CHANNEL: process.platform === 'darwin' ? '1' : '',
       JASPER_PACKAGED_APP: app.isPackaged ? '1' : '0',
       JASPER_DESKTOP_INSTANCE_ID: agentInstanceId,
       JASPER_DESKTOP_READINESS_PATH: path.join(logsDir, readinessDiagnostics.FILE_NAME),
@@ -1192,13 +1292,15 @@ function spawnLocalAgent(appRoot, uiUrl, uiPort, logsDir) {
       JASPER_UI_PORT: String(uiPort),
       JASPER_UI_URL: uiUrl,
     },
-    stdio: ['ignore', agentLogFd, 'pipe', 'pipe', 'pipe'],
+    stdio: ['ignore', agentLogFd, 'pipe', 'pipe', 'pipe', 'ipc'],
   });
+  require('./documentHandoff.cjs').attachHandoffReview(child, { dialog, getWindow: () => mainWindow });
+  if (process.platform === 'darwin') require('./screenSnapshots.cjs').attachScreenSnapshots(child, { desktopCapturer, systemPreferences });
   child.stdio[3].on('error', () => {});
   child.stdio[3].end(dashboardCapability);
   if (nativeAuthEnabled) {
     const approvalBridge = attachHostApprovalBridge(child.stdio[4], {
-      authenticate: createNativeAuthenticator({ appRoot, packaged: app.isPackaged, env: process.env }),
+      authenticate: createNativeAuthenticator(hostReviewOptions(appRoot)),
     });
     child.once('exit', () => approvalBridge.close());
     child.once('error', () => approvalBridge.close());

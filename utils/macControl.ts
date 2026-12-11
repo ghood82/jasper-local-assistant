@@ -1,6 +1,6 @@
-import { executeLocalAgentAction } from './computerAgent';
+import { runPermissionedAction } from './permissionPrompt';
 
-export { MAC_COMMAND_IDS, matchQuickMacCommand } from './macQuickCommands';
+export { MAC_COMMAND_IDS, matchDirectMacCommand, matchQuickMacCommand } from './macQuickCommands';
 export type { MacCommandId, QuickMacCommand } from './macQuickCommands';
 
 type LogFunction = (message: string, source: 'SYSTEM' | 'JARVIS' | 'USER') => void;
@@ -26,7 +26,8 @@ export async function executeMacControl(args: any, addLog?: LogFunction): Promis
   }
   addLog?.(`Mac: ${command}`, 'SYSTEM');
   try {
-    const result = await executeLocalAgentAction('mac_control', payload);
+    const details = Object.entries(payload).filter(([key]) => key !== 'command' && key !== 'confirmed').map(([, value]) => String(value)).join(' · ');
+    const result = await runPermissionedAction('mac_control', payload, command.replaceAll('_', ' ') + (details ? ' — ' + details : ''));
     const output = typeof result?.output === 'string' && result.output && result.output !== result.message ? `\n${result.output}` : '';
     return `${result?.message || 'Done.'}${output}`;
   } catch (error) {

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile, mkdir, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildWidget, connectBoardPersistence, disconnectBoardPersistence, executeWidgetTool, flushBoardSave, isRefreshDue, parseToolJson, refreshWidget, widgetBoard, widgetDataFromOutput } from '../utils/widgetBoard.ts';
+import { buildWidget, connectBoardPersistence, disconnectBoardPersistence, executeWidgetTool, flushBoardSave, isRefreshDue, isWorkBrainTodoWidget, parseToolJson, refreshWidget, widgetBoard, widgetDataFromOutput } from '../utils/widgetBoard.ts';
 import { cleanBoard, createWidgetBoardStore } from '../server/widgets/widgetBoardStore.mjs';
 
 const show = args => executeWidgetTool(args);
@@ -280,4 +280,15 @@ try {
   widgetBoard.clear();
   await rm(root, { recursive: true, force: true });
 }
+
+// Home's To-dos card lists Work Brain to-dos itself, so Home leaves out a
+// board card that lists the same thing. Charts from that source still show.
+const todoCard = fields => ({ id: 'c', type: 'list', title: 'Work to-dos', source: '', updatedAt: '', ...fields });
+assert.equal(isWorkBrainTodoWidget(todoCard({ source: 'workBrain.todos' })), true);
+assert.equal(isWorkBrainTodoWidget(todoCard({ source: 'Work Brain to-dos' })), true);
+assert.equal(isWorkBrainTodoWidget(todoCard({ type: 'brief', source: 'workBrain todos' })), true);
+assert.equal(isWorkBrainTodoWidget(todoCard({ source: 'Jasper', refresh: { toolId: 'workbrain/list_todos', argumentsJson: '{}', map: {}, everyMinutes: 15 } })), true);
+assert.equal(isWorkBrainTodoWidget(todoCard({ source: 'jira/search_issues' })), false, 'another to-do list stays on the board');
+assert.equal(isWorkBrainTodoWidget(todoCard({ source: 'workBrain.ask' })), false);
+assert.equal(isWorkBrainTodoWidget(todoCard({ type: 'stat', source: 'workBrain.todos' })), false, 'a number from the same source stays on the board');
 console.log('widget board smoke: all checks passed.');

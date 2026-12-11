@@ -2,12 +2,26 @@ import assert from 'node:assert/strict';
 import { Duplex, PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { createHostApprovalSession } from '../server/security/hostApprovalSession.mjs';
-import { attachHostApprovalBridge, nativeAuthenticationEnabled, launchNativeReview, createNativeAuthenticator } from '../desktop/nativeHostApproval.cjs';
+import { attachHostApprovalBridge, classifyMacApprovalSeal, nativeAuthenticationEnabled, launchNativeReview, createNativeAuthenticator } from '../desktop/nativeHostApproval.cjs';
 
 assert.equal(nativeAuthenticationEnabled({ packaged: false, platform: 'darwin', env: {} }), false, 'development never launches real authentication');
 assert.equal(nativeAuthenticationEnabled({ packaged: true, platform: 'darwin', env: { JASPER_NATIVE_AUTH_DISABLED: '1' } }), false);
 assert.equal(nativeAuthenticationEnabled({ packaged: true, platform: 'darwin', env: { NODE_ENV: 'test' } }), false);
 assert.equal(nativeAuthenticationEnabled({ packaged: true, platform: 'darwin', env: {} }), true);
+
+// Approval seals: ad hoc, one local certificate, or one Developer ID team.
+{
+  const hash = c => 'CandidateCDHashFull sha256=' + c.repeat(64);
+  const adhoc = c => `Signature=adhoc\nTeamIdentifier=not set\n${hash(c)}`;
+  const local = (c, name = 'Jasper Local Signing') => `Authority=${name}\nSignature size=1234\nTeamIdentifier=not set\n${hash(c)}`;
+  const teamed = (c, id = 'ABCDE12345') => `Authority=Developer ID Application: Fixture (${id})\nTeamIdentifier=${id}\n${hash(c)}`;
+  assert.deepEqual(classifyMacApprovalSeal(adhoc('a'), adhoc('b')), { kind: 'local', fingerprint: 'a'.repeat(64) + ':' + 'b'.repeat(64) });
+  assert.deepEqual(classifyMacApprovalSeal(local('a'), local('b')), { kind: 'local', fingerprint: 'a'.repeat(64) + ':' + 'b'.repeat(64) });
+  assert.deepEqual(classifyMacApprovalSeal(teamed('a'), teamed('b')), { kind: 'team' });
+  for (const [app, helper] of [[adhoc('a'), local('b')], [local('a'), local('b', 'Someone Else')], [teamed('a'), teamed('b', 'ZZZZZ99999')], [local('a'), teamed('b')], ['Signature=adhoc', 'Signature=adhoc']]) {
+    assert.throws(() => classifyMacApprovalSeal(app, helper), /different signing modes|code directory hash/);
+  }
+}
 const a = new Duplex({ read() {}, write(chunk, _encoding, next) { b.push(chunk); next(); } });
 const b = new Duplex({ read() {}, write(chunk, _encoding, next) { a.push(chunk); next(); } });
 let reviewed;

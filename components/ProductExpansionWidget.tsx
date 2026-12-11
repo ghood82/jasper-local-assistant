@@ -358,6 +358,7 @@ export const ProductExpansionWidget: React.FC<ProductExpansionWidgetProps> = ({
     try {
       const result = await performConfirmedAction(() => executeLocalAgentAction('set_kill_switch', { enabled: enableKillSwitch }, 7000, { dashboard: !enableKillSwitch }), enableKillSwitch ? 'Kill switch enabled.' : 'Kill switch disabled.');
       if (enableKillSwitch) {
+        window.dispatchEvent(new Event('jasper-stop-visual-capture'));
         await refreshTrustState(result.message || 'Jasper kill switch enabled.');
       } else {
         await refresh();
@@ -375,19 +376,16 @@ export const ProductExpansionWidget: React.FC<ProductExpansionWidgetProps> = ({
     setState(current => ({ ...current, notice: result.message || 'Audit events exported.' }));
   });
 
-  const startScreenSession = () => runAction('screen', async () => {
-    await executeLocalAgentAction('start_vision_session', { source: 'screen', scope: 'all-displays', analysisMode: 'general' }, 7000);
-    await onPreviewScreen();
-  });
+  const previewScreen = () => runAction('screen', onPreviewScreen);
 
   const startCameraSession = () => runAction('camera', async () => {
-    await executeLocalAgentAction('start_vision_session', { source: 'camera', scope: 'camera', analysisMode: 'general' }, 7000);
     await onStartCamera();
   });
 
   const stopVisionSession = () => runAction('stop-vision', async () => {
-    await executeLocalAgentAction('stop_vision_session', {}, 7000);
     onStopCamera();
+    const session = activeVision.find(item => item.source !== 'camera');
+    if (session) await executeLocalAgentAction('stop_vision_session', { sessionId: session.id }, 7000);
   });
 
   const seedOrRunWorkflow = () => runAction('workflow', async () => {
@@ -862,7 +860,7 @@ export const ProductExpansionWidget: React.FC<ProductExpansionWidgetProps> = ({
       {activeTab === 'vision' && (
         <div className="space-y-4 p-5">
           <div className="grid grid-cols-3 gap-2">
-            <ActionButton label="Screen" busy={busy === 'screen'} onClick={startScreenSession} />
+            <ActionButton label="Screen snapshot" busy={busy === 'screen'} onClick={previewScreen} />
             <ActionButton label="Camera" busy={busy === 'camera'} onClick={startCameraSession} />
             <ActionButton label="Stop" busy={busy === 'stop-vision'} onClick={stopVisionSession} tone="rose" />
           </div>

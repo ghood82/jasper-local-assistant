@@ -34,6 +34,29 @@ async function brainCall(op: string, args: Record<string, unknown>, timeoutMs: n
 const str = (value: unknown, max = 2000) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 const list = (value: unknown) => (Array.isArray(value) ? value.map(v => str(v, 120)).filter(Boolean) : str(value, 1000).split(/[,;\n]/).map(v => v.trim()).filter(Boolean));
 
+export type WorkBrainTodo = { text: string; owner: string; due: string; overdue: boolean };
+export type WorkBrainTodoList = { ok: true; total: number; todos: WorkBrainTodo[] } | { ok: false; message: string };
+
+/**
+ * Open work to-dos for the Home To-dos card, overdue first. This is the same
+ * Work Brain call the voice tool's "todos" action makes, so Home and voice
+ * always agree. It never throws: a helper that is down or a Work Brain that
+ * cannot answer comes back as `{ ok: false }`.
+ */
+export async function fetchWorkBrainTodos(limit = 5): Promise<WorkBrainTodoList> {
+  try {
+    const r = await brainCall('voice.todos', { limit }, 20000);
+    if (!r.ok) return { ok: false, message: String(r.message || 'The Work Brain could not list to-dos.') };
+    const todos = (Array.isArray(r.todos) ? r.todos : [])
+      .map((t: any) => ({ text: str(t?.text, 200), owner: str(t?.owner, 120), due: str(t?.due, 10), overdue: t?.overdue === true }))
+      .filter((t: WorkBrainTodo) => t.text)
+      .slice(0, limit);
+    return { ok: true, total: Math.max(todos.length, Number(r.total) || 0), todos };
+  } catch {
+    return { ok: false, message: 'Jasper could not reach the Work Brain.' };
+  }
+}
+
 function spokenDate(ymd: string) {
   const d = new Date(`${ymd}T12:00:00`);
   return Number.isNaN(d.getTime()) ? ymd : d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });

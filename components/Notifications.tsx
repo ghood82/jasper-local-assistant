@@ -149,11 +149,12 @@ export function useOwnedConfirmation(enabled = true) {
     const controller = new AbortController(); owner.current = controller;
     return () => { controller.abort(); if (owner.current === controller) owner.current = null; };
   }, [enabled]);
-  const confirm = useCallback(async (options: Omit<ConfirmOptions, 'signal'>) => {
+  const confirm = useCallback(async (options: Omit<ConfirmOptions, 'signal'>, requestSignal?: AbortSignal) => {
     const controller = owner.current;
     if (!controller || controller.signal.aborted) return false;
-    const approved = await confirmDialog({ ...options, signal: controller.signal });
-    return approved && !controller.signal.aborted;
+    const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
+    const approved = await confirmDialog({ ...options, signal });
+    return approved && !signal.aborted;
   }, []);
   const perform = useCallback(async <T extends { ok?: boolean; message?: string }>(operation: () => Promise<T>, success: string): Promise<T> => {
     if (!owner.current || owner.current.signal.aborted) throw new Error('Action cancelled because its view closed.');

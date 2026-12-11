@@ -114,13 +114,13 @@ Voice check before every OpenAI Realtime answer.
 `;
 };
 
-export const buildOpenAIRealtimePersonalityResponseOverride = (voiceProfileId, lastUserContent) => {
+export const buildOpenAIRealtimePersonalityResponseOverride = (voiceProfileId, lastUserContent, sessionInstructions = '') => {
   if (!isNewJarvisOpenAIRealtimeProfile(voiceProfileId)) return null;
   if (typeof lastUserContent !== 'string') return null;
   if (!lastUserContent.trim()) return null;
 
   return {
-    instructions: buildOpenAIRealtimeVoiceCue(voiceProfileId),
+    instructions: [sessionInstructions, buildOpenAIRealtimeVoiceCue(voiceProfileId)].filter(Boolean).join('\n\n'),
     output_modalities: ['audio'],
   };
 };

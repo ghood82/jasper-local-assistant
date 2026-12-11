@@ -2,7 +2,7 @@ import type { DashboardViewId } from '../components/JasperDashboardShell';
 import { normalizeVoiceCommand } from './wakePhrases.js';
 
 export const DASHBOARD_VIEW_LABELS: Record<DashboardViewId, string> = {
-  overview: 'Overview',
+  overview: 'Home',
   calendar: 'Calendar',
   tasks: 'Tasks',
   inbox: 'Inbox',
@@ -26,16 +26,41 @@ export const DASHBOARD_VIEW_LABELS: Record<DashboardViewId, string> = {
   advanced: 'Advanced',
 };
 
+const pageAliases: Record<string, DashboardViewId> = {
+  home: 'overview', dashboard: 'overview', main: 'overview', 'home screen': 'overview',
+  'mac control': 'tools', 'admin settings': 'trust', permissions: 'trust',
+  'privacy and permissions': 'trust', 'ai and keys': 'brain', health: 'runtime',
+  screen: 'display', meetings: 'recorder', schedule: 'calendar', 'task list': 'tasks',
+};
+
+export function dashboardPage(value: unknown): DashboardViewId | null {
+  const target = normalizeVoiceCommand(String(value ?? '')).replace(/^the /, '');
+  if (Object.hasOwn(pageAliases, target)) return pageAliases[target];
+  return (Object.keys(DASHBOARD_VIEW_LABELS) as DashboardViewId[])
+    .find(id => target === id || target === DASHBOARD_VIEW_LABELS[id].toLowerCase()) || null;
+}
+
+export function dashboardCommand(input: string): { operation: 'state' | 'navigate'; view?: DashboardViewId } | null {
+  const text = normalizeVoiceCommand(input).replace(/'/g, '').replace(/^(?:hey )?jasper\s+/, '').replace(/^please\s+/, '').replace(/\s+please$/, '');
+  if (/^(?:where am i(?: in jasper)?|what (?:page|screen|view) (?:am i on|is open)|what(?: s|s| is) (?:on|open (?:in|on)) (?:my |the |your |jasper s? )?dashboard)$/.test(text)) return { operation: 'state' };
+  const match = text.match(/^(?:navigate to|go(?: back)? to|return to|take me(?: back)? to|switch to|show me|show|open|pull up|bring up|go(?= home$)) (?:the |my |your |jasper s? )?(.+?)(?: (?:in|on) (?:the |my |your )?(?:jasper )?dashboard)?$/);
+  if (!match) return null;
+  const view = dashboardPage(match[1]) || dashboardPage(match[1].replace(/ (?:page|screen|tab|view|section)$/, ''));
+  return view ? { operation: 'navigate', view } : null;
+}
+
 export const dashboardViewFromUserText = (text: string): DashboardViewId | null => {
   const normalized = normalizeVoiceCommand(text);
   if (!normalized) return null;
+  const explicit = dashboardCommand(text);
+  if (explicit) return explicit.view || null;
 
   if (/\boverview\b|\btoday(?:'s)? overview\b|\bdaily overview\b/.test(normalized)) return 'overview';
   // Recorder must be checked before calendar: "meeting recorder" / "record this
   // meeting" would otherwise be captured by the calendar branch's \bmeetings?\b.
   if (/\b(record(?:er|ing)?|meeting recorder|transcript)\b/.test(normalized)) return 'recorder';
   if (/\b(calendar|schedule|agenda|events?|meetings?|next meeting|day planner)\b/.test(normalized)) return 'calendar';
-  if (/\b(tasks?|to dos?|todos?|task list|reminders?)\b/.test(normalized)) return 'tasks';
+  if (/\b(habit coach|habits|tasks?|to dos?|todos?|task list|reminders?)\b/.test(normalized)) return 'tasks';
   if (/\b(inbox|emails?|e-mail|mail|gmail|priority email)\b/.test(normalized)) return 'inbox';
   if (/\b(talk|voice|voice settings|microphone|mic|speech|speaker)\b/.test(normalized)) return 'voice';
   if (/\b(brain|llm|model|models|reasoning|openai|gemini|ollama|llama|lm studio|local model)\b/.test(normalized)) return 'brain';

@@ -57,3 +57,6 @@ token*.json
 .jasper-autonomy/
 test-results/
 bench-results/
+
+# A Work Brain folder holds the owner's private work graph. Never commit one.
+Work Brain/

@@ -113,6 +113,14 @@ try {
 
   // Follow the dashboard's real consent, save, status and first question path.
   const dashboard = { ...ORIGIN, 'X-Jasper-Dashboard': launcherKey };
+  const coach = (headers, command) => fetch(`${launched.url}/habit-coach`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(command),
+  });
+  assert.equal((await coach(ORIGIN, { op: 'settings', enabled: true })).status, 403);
+  assert.equal((await (await coach(dashboard, { op: 'status' })).json()).enabled, false);
+  assert.equal((await (await coach(dashboard, { op: 'settings', enabled: true })).json()).enabled, true);
+  assert.equal((await coach(dashboard, { op: 'observe', key: 'calendar' })).status, 200);
+  assert.equal((await (await coach(dashboard, { op: 'status' })).json()).patterns[0].days, 1);
   const preset = { allComponents: true, route: { provider: 'claude-subscription' } };
   assert.equal((await launched.post('save_model_routes', dashboard, preset)).ok, false);
   const consent = async payload => {

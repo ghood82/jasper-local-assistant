@@ -2,6 +2,7 @@ const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { LIFETIME_MS, bindingFor, readMessages, sendMessage } = require('../server/security/hostApprovalProtocol.cjs');
 const run = promisify(execFile);
 
@@ -48,25 +49,94 @@ function attachHostApprovalBridge(pipe, { authenticate, now = Date.now }) {
   return { close };
 }
 
-function createNativeAuthenticator({ appRoot, packaged, env = process.env, platform = process.platform }) {
+// Decide how the app and its approval helper are sealed, from `codesign
+// --display --verbose=4` output. A shared Developer ID team uses team approval.
+// Otherwise both must be ad hoc, or both signed by the same local certificate
+// with no team (a stable local identity keeps macOS privacy grants across
+// rebuilds). Local approval is bound to this exact build's code hashes.
+function classifyMacApprovalSeal(appSignature, helperSignature) {
+  const team = data => /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(data)?.[1];
+  if (team(appSignature) && team(appSignature) === team(helperSignature)) return { kind: 'team' };
+  const adhoc = data => /^Signature=adhoc$/m.test(data);
+  const authority = data => /^Authority=(.+)$/m.exec(data)?.[1];
+  const bothAdhoc = adhoc(appSignature) && adhoc(helperSignature);
+  const sameLocalIdentity = !team(appSignature) && !team(helperSignature) && !adhoc(appSignature) && !adhoc(helperSignature)
+    && Boolean(authority(appSignature)) && authority(appSignature) === authority(helperSignature);
+  if (!bothAdhoc && !sameLocalIdentity) throw new Error('The app and helper have different signing modes.');
+  const signatureHash = data => /^CandidateCDHashFull sha256=([a-f0-9]{64})$/m.exec(data)?.[1];
+  const appHash = signatureHash(appSignature), helperHash = signatureHash(helperSignature);
+  if (!appHash || !helperHash) throw new Error('A full SHA-256 code directory hash was missing.');
+  return { kind: 'local', fingerprint: appHash + ':' + helperHash };
+}
+
+async function inspectMacApprovalBundle(options, signal = new AbortController().signal) {
+  const { appRoot } = options;
+  if (!appRoot || !nativeAuthenticationEnabled(options) || signal.aborted) return null;
   const helper = path.join(appRoot, 'desktop', 'native', 'jasper-host-approval');
   const bundle = path.resolve(appRoot, '../../..');
+  let phase = 'approval helper';
+  try {
+    const stat = await fs.lstat(helper);
+    if (!stat.isFile() || (stat.mode & 0o022)) throw new Error('The approval helper is writable by other accounts or is not a regular file.');
+    const runOptions = { timeout: 8000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' }, signal };
+    phase = 'app seal';
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], runOptions);
+    phase = 'approval helper seal';
+    await run('/usr/bin/codesign', ['--verify', '--strict', helper], runOptions);
+    const readSignature = async target => (await run('/usr/bin/codesign', ['--display', '--verbose=4', target], runOptions)).stderr;
+    phase = 'signing metadata';
+    const [appSignature, helperSignature] = await Promise.all([readSignature(bundle), readSignature(helper)]);
+    if (signal.aborted) return null;
+    return { helper, ...classifyMacApprovalSeal(appSignature, helperSignature) };
+  } catch (error) {
+    if (!signal.aborted) options.log?.('Could not verify Mac approvals.', {
+      phase, detail: String(error.stderr || error.message).trim().slice(0, 1000),
+    });
+    return null;
+  }
+}
+
+async function macApprovalStatus(options, signal) {
+  const seal = await inspectMacApprovalBundle(options, signal);
+  if (!seal) return { hostReview: 'unavailable' };
+  if (seal.kind === 'team') return { hostReview: 'available', hostReviewMode: 'team' };
+  if (!options.localConsent) return { hostReview: 'unavailable' };
+  const trusted = await options.localConsent.matches(seal.fingerprint);
+  return { hostReview: trusted ? 'available' : 'unavailable', hostReviewMode: 'local' };
+}
+
+// This grants access to the native approval prompt. It does not grant any
+// action, policy change or keystroke. Each request still uses the owned pipe.
+async function enrollLocalMacApproval(options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LIFETIME_MS);
+  try {
+    const seal = await inspectMacApprovalBundle(options, controller.signal);
+    if (seal?.kind !== 'local' || !options.localConsent) throw new Error('This Jasper build cannot enable local Mac approvals.');
+    const request = { type: 'review', session: randomUUID(), id: randomUUID(), action: 'enable_local_mac_approvals',
+      args: { scope: 'This Jasper build on this Mac. Sensitive requests still require your approval.' }, expiresAt: Date.now() + LIFETIME_MS };
+    request.binding = bindingFor(request);
+    const decision = await launchNativeReview(seal.helper, request, controller.signal);
+    if (decision === 'rejected') return false;
+    if (decision !== 'approved') throw new Error('macOS could not authenticate you. Unlock your Mac and try again.');
+    const current = await inspectMacApprovalBundle(options, controller.signal);
+    if (current?.fingerprint !== seal.fingerprint || controller.signal.aborted) throw new Error('The app changed or the request expired. Try again.');
+    await options.localConsent.save(seal.fingerprint);
+    return true;
+  } finally { clearTimeout(timer); }
+}
+
+function createNativeAuthenticator(options) {
   return async (request, signal) => {
-    if (!nativeAuthenticationEnabled({ packaged, platform, env }) || signal.aborted) return 'unavailable';
-    try {
-      const stat = await fs.lstat(helper);
-      if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o022)) return 'unavailable';
-      const options = { timeout: 5000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' }, signal };
-      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], options);
-      await run('/usr/bin/codesign', ['--verify', '--strict', helper], options);
-      const identity = async target => {
-        const result = await run('/usr/bin/codesign', ['--display', '--verbose=4', target], options);
-        return /TeamIdentifier=([A-Z0-9]{10})\b/.exec(result.stderr)?.[1];
-      };
-      const team = await identity(bundle);
-      if (!team || team !== await identity(helper) || signal.aborted) return 'unavailable';
-    } catch { return 'unavailable'; }
-    return launchNativeReview(helper, request, signal);
+    const seal = await inspectMacApprovalBundle(options, signal);
+    const locallyApproved = () => options.localConsent?.matches(seal.fingerprint);
+    if (!seal || (seal.kind === 'local' && !await locallyApproved())) return 'unavailable';
+    const result = await launchNativeReview(seal.helper, request, signal);
+    if (result === 'approved' && seal.kind === 'local') {
+      const current = await inspectMacApprovalBundle(options, signal);
+      if (current?.fingerprint !== seal.fingerprint || !await locallyApproved()) return 'rejected';
+    }
+    return result;
   };
 }
 
@@ -96,4 +166,4 @@ function launchNativeReview(helper, request, signal, launch = spawn) {
     child.stdin.end(JSON.stringify(request));
   });
 }
-module.exports = { nativeAuthenticationEnabled, attachHostApprovalBridge, createNativeAuthenticator, launchNativeReview };
+module.exports = { classifyMacApprovalSeal, macApprovalStatus, enrollLocalMacApproval, nativeAuthenticationEnabled, attachHostApprovalBridge, createNativeAuthenticator, launchNativeReview };

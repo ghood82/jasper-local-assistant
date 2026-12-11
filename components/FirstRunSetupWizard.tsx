@@ -1,3 +1,7 @@
+import { MacAccessPanel } from './MacAccessPanel';
+import { MacPermissionGuide } from './MacPermissionGuide';
+import { MEDIA_PERMISSIONS, macPermissionBridge, requestMacAccess, useMacPermissions } from '../utils/macPermissions';
+import { CLI_CHECKED_EVENT } from '../utils/setupCliConsent';
 import { useModalFocus } from '../hooks/useModalFocus';
 import { useOwnedConfirmation } from './Notifications';
 import { applyVerifiedCliPreset, confirmSetupCliCheck, type VoiceAccess } from '../utils/setupCliConsent';
@@ -191,6 +195,8 @@ const localSessionRoute = (provider?: ProviderAccessRecord) => (
   provider?.routes?.find(route => route.type === 'local-session')
 );
 
+const MAC_ACCESS_STEP = 1;
+
 const toneClass = (complete: boolean, attention = false) => {
   if (complete) return 'jx-chip jx-chip-green';
   if (attention) return 'jx-chip jx-chip-orange';
@@ -247,6 +253,7 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
   const { confirm: confirmDialog, perform: performConfirmedAction } = useOwnedConfirmation(open);
   const checkCli = () => confirmSetupCliCheck(message => confirmDialog({ title: 'Check CLI login', message, confirmLabel: 'Run check' }), performConfirmedAction);
   const [readiness, setReadiness] = useState<SetupReadiness>(initialReadiness);
+  const macAccess = useMacPermissions();
   const [busyAction, setBusyAction] = useState('');
   const [actionError, setActionError] = useState('');
   const [stage, setStage] = useState<'loading' | 'welcome' | 'steps'>('loading');
@@ -354,7 +361,8 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
   useEffect(() => {
     if (!open) return;
     void refresh();
-    return () => { refreshSequence.current++; };
+    window.addEventListener(CLI_CHECKED_EVENT, refresh);
+    return () => { refreshSequence.current++; window.removeEventListener(CLI_CHECKED_EVENT, refresh); };
   }, [open, refresh]);
 
   useEffect(() => {
@@ -529,12 +537,26 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
   };
   const voiceReady = microphoneTested || connectionLabel === 'Voice online' || isWakeListening;
   const permissionTested = isVisionActive || hasRecentScreenFrame;
+  const hasMacBridge = Boolean(macPermissionBridge());
+  const macAllowedCount = MEDIA_PERMISSIONS.filter(({ kind }) => macAccess.statuses[kind] === 'granted' && macAccess.results[kind]?.next !== 'relaunch').length;
+  const macAccessReady = hasMacBridge && macAllowedCount === MEDIA_PERMISSIONS.length;
+  const macAccessAttention = hasMacBridge && MEDIA_PERMISSIONS.some(({ kind }) => ['denied', 'restricted'].includes(macAccess.statuses[kind] || '') || macAccess.results[kind]?.next === 'relaunch');
+  // Test camera and Test screen run the same Allow flow first. If macOS still
+  // needs the user, Setup moves to the Mac access step, whose row explains why.
+  const testWithMacAccess = (kind: 'camera' | 'screen', action: SetupAction) => runAction(kind, async () => {
+    const access = await requestMacAccess(kind);
+    if (access && !access.ok) {
+      setActiveIndex(MAC_ACCESS_STEP);
+      return;
+    }
+    return action();
+  });
 
   const steps: WizardStep[] = useMemo(() => [
     {
       id: 'ai-access',
       title: 'Connect AI access',
-      eyebrow: 'Step 1 of 3',
+      eyebrow: 'Step 1 of 4',
       required: true,
       complete: readiness.aiReady && readiness.localAgentReady && safetyReady,
       attention: !readiness.localAgentReady || readiness.killSwitchOn,
@@ -669,7 +691,7 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
                 />
               </div>
               <p className="text-[12px] leading-4 text-[color:var(--jx-label-secondary)]">
-                Jasper asks before checking sign-in. You can also check all installed CLI logins here.
+                Jasper detects installed CLIs automatically. Allow automatic login checks once, or check manually here.
               </p>
             </div>
           ) : (
@@ -851,9 +873,25 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
       ),
     },
     {
+      id: 'mac-access',
+      title: 'Allow Mac access',
+      eyebrow: 'Step 2 of 4',
+      required: false,
+      complete: macAccessReady,
+      attention: macAccessAttention,
+      status: !hasMacBridge ? 'Mac app only' : macAccessReady ? 'All allowed' : `${macAllowedCount} of ${MEDIA_PERMISSIONS.length} allowed`,
+      description: hasMacBridge
+        ? 'Jasper uses the microphone to hear you, the camera when you ask it to look, and Screen Recording when you ask about your screen. Click Allow and macOS asks you.'
+        : 'Microphone, Camera and Screen Recording are allowed from the Jasper Mac app.',
+      detail: hasMacBridge
+        ? 'If you said no before, Allow clears that old answer for Jasper only, then macOS asks again. Screen Recording takes effect after Jasper quits and reopens. Statuses refresh when you come back to this window.'
+        : 'This window shows guidance only. You can skip this step and come back from Mac permissions in Settings.',
+      actions: <div className="w-full"><MacPermissionGuide /></div>,
+    },
+    {
       id: 'voice',
       title: 'Test voice',
-      eyebrow: 'Step 2 of 3',
+      eyebrow: 'Step 3 of 4',
       required: false,
       complete: voiceReady,
       attention: !readiness.aiReady,
@@ -872,10 +910,10 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
           <button type="button" disabled={!readiness.aiReady} onClick={() => runAction('wake', onStartWake)} className="jasper-setup-button secondary">
             {busyAction === 'wake' ? 'Arming' : 'Arm wake (“Hey Jasper”)'}
           </button>
-          <button type="button" onClick={() => runAction('camera', onStartCamera)} className="jasper-setup-button secondary">
+          <button type="button" onClick={() => testWithMacAccess('camera', onStartCamera)} className="jasper-setup-button secondary">
             {busyAction === 'camera' ? 'Opening' : 'Test camera'}
           </button>
-          <button type="button" onClick={() => runAction('screen', onPreviewScreen)} className="jasper-setup-button secondary">
+          <button type="button" onClick={() => testWithMacAccess('screen', onPreviewScreen)} className="jasper-setup-button secondary">
             {busyAction === 'screen' ? 'Checking' : 'Test screen'}
           </button>
         </div>
@@ -884,7 +922,7 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
     {
       id: 'connectors',
       title: 'Connect optional services',
-      eyebrow: 'Step 3 of 3',
+      eyebrow: 'Step 4 of 4',
       required: false,
       complete: readiness.gmailReady || readiness.emailFromMacMail,
       attention: readiness.gmailConfigured && !readiness.gmailReady,
@@ -951,6 +989,10 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
     inputRate,
     isVisionActive,
     isWakeListening,
+    hasMacBridge,
+    macAccessAttention,
+    macAccessReady,
+    macAllowedCount,
     monthlyInputTokens,
     monthlyOutputTokens,
     monthlyRequests,
@@ -1166,10 +1208,10 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
             <div className="min-w-0">
               <div id="jasper-setup-product" className="text-[13px] font-semibold text-[color:var(--jx-accent)]">Jasper Setup</div>
               <h2 id="jasper-first-run-title" className="mt-1 text-[24px] font-bold leading-tight tracking-[-0.02em] text-[color:var(--jx-label)] outline-none">
-                Quick setup in 3 steps
+                Quick setup in 4 steps
               </h2>
               <p className="mt-1 max-w-2xl text-[13px] leading-5 text-[color:var(--jx-label-secondary)]">
-                Step 1 gets Jasper working; testing voice and connecting Calendar or Mail are optional.
+                Step 1 gets Jasper working; Mac access, testing voice and connecting Calendar or Mail are optional.
               </p>
             </div>
             <div className="w-full rounded-[12px] bg-[var(--jx-fill)] px-4 py-3 lg:w-60">
@@ -1238,6 +1280,7 @@ export const FirstRunSetupWizard: React.FC<FirstRunSetupWizardProps> = ({
 
             <div className="mt-5 flex flex-wrap gap-2">
               {activeStep.actions}
+              <details className="mt-4"><summary className="cursor-pointer">Mac permissions and CLI checks</summary><MacAccessPanel /></details>
             </div>
           </main>
         </div>
@@ -1280,7 +1323,7 @@ const SetupRail: React.FC<{
   onSelect: (index: number) => void;
 }> = ({ steps, activeIndex, onSelect }) => (
   <nav aria-label="Setup steps" className="rounded-[12px] bg-[var(--jx-fill)] p-1.5">
-    <div className="mb-1 px-2.5 pt-1.5 text-[12px] font-semibold text-[color:var(--jx-label-secondary)]">3-Step Setup</div>
+    <div className="mb-1 px-2.5 pt-1.5 text-[12px] font-semibold text-[color:var(--jx-label-secondary)]">4-Step Setup</div>
     <div className="space-y-0.5">
       {steps.map((step, index) => {
         const active = index === activeIndex;

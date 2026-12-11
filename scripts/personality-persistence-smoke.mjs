@@ -97,6 +97,9 @@ const responseOverride = buildOpenAIRealtimePersonalityResponseOverride(
   userText,
 );
 assert.ok(responseOverride, 'New Jarvis text turn should get a response override');
+assert.match(buildOpenAIRealtimePersonalityResponseOverride(
+  NEW_JARVIS_OPENAI_REALTIME_PROFILE_ID, 'What can you do?', 'Session product facts',
+).instructions, /Session product facts/);
 assert.equal(responseOverride.output_modalities[0], 'audio');
 assert.match(responseOverride.instructions, /Banned openers:/);
 assert.match(responseOverride.instructions, /Earn the smirk/i);

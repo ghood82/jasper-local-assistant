@@ -3,7 +3,7 @@
 export const MAC_COMMAND_IDS = [
   'set_volume', 'volume_up', 'volume_down', 'mute', 'unmute', 'get_volume',
   'media', 'now_playing',
-  'focus_app', 'hide_app', 'hide_others', 'quit_app', 'list_running_apps', 'frontmost_app',
+  'codex_draft', 'focus_app', 'hide_app', 'hide_others', 'quit_app', 'list_running_apps', 'frontmost_app',
   'tile_window', 'minimize_window', 'fullscreen_window', 'close_window', 'mission_control', 'show_desktop',
   'type_text', 'press_keys',
   'get_clipboard', 'set_clipboard',
@@ -30,6 +30,13 @@ const SIDE_WORDS: Record<string, string> = {
 // Recognizes short, unambiguous phrases so the command bar can act instantly
 // without a round trip to a model. Anything else goes to Jasper as a question.
 export function matchQuickMacCommand(input: string): QuickMacCommand | null {
+  const original = String(input || '').trim().replace(/^(?:(?:hey )?jasper[, ]+)?(?:please )?/i, '');
+  const draft = original.match(/^(?:open|launch|pull up|bring up) (?:the )?codex(?: app)?(?:\s*(?:,|and|then)\s*(?:type|enter|draft|write|put in)\s+([\s\S]+))?[.!?]?$/i)
+    || original.match(/^(?:type|enter|draft|write) (?:in|into) codex\s*[: ,]\s*([\s\S]+)$/i);
+  if (draft && (!draft[1] || draft[1].length <= 2000)) return {
+    command: 'codex_draft', args: draft[1] ? { text: draft[1] } : {},
+    label: draft[1] ? 'Open a draft in Codex' : 'Open Codex', hint: 'Apps',
+  };
   const text = String(input || '').trim().toLowerCase().replace(/[.!?]+$/, '');
   if (!text || text.length > 80) return null;
   let match: RegExpMatchArray | null;
@@ -68,6 +75,8 @@ export function matchQuickMacCommand(input: string): QuickMacCommand | null {
   if (/^(?:show (?:the )?desktop)$/.test(text)) return { command: 'show_desktop', args: {}, label: 'Show desktop', hint: 'Windows' };
   if (/^mission control$/.test(text)) return { command: 'mission_control', args: {}, label: 'Mission Control', hint: 'Windows' };
 
+  const privacy = text.match(/^(?:open|review|show|go to) (?:the )?(full disk access|screen recording|files and folders|automation|accessibility permission)(?: (?:settings|pane))?$/);
+  if (privacy) return { command: 'open_settings', args: { pane: privacy[1] }, label: 'Review ' + privacy[1], hint: 'Mac permissions' };
   if ((match = text.match(/^quit ([a-z0-9 .&'-]{2,40})$/))) {
     const appName = titleCase(match[1]);
     return { command: 'quit_app', args: { appName }, label: `Quit ${appName}`, hint: 'Apps' };
@@ -79,8 +88,9 @@ export function matchQuickMacCommand(input: string): QuickMacCommand | null {
   if ((match = text.match(/^open (?:my )?(downloads|documents|desktop|pictures|music|movies|home|applications)(?: folder)?$/))) {
     return { command: 'open_path', args: { path: match[1] }, label: `Open ${titleCase(match[1])}`, hint: 'Files' };
   }
-  if ((match = text.match(/^(?:find|search for) (?:files? (?:named |called )?)?(.{2,60})$/))) {
-    return { command: 'find_files', args: { query: match[1] }, label: `Find files named "${match[1]}"`, hint: 'Files' };
+  if ((match = text.match(/^(?:find|search for) (?:(?:the |my |a )?files? (?:named |called )?)?(.{2,60})$/))) {
+    const query = match[1].replace(/^["“”']+|["“”']+$/g, '');
+    return { command: 'find_files', args: { query }, label: `Find files named "${query}"`, hint: 'Files' };
   }
   if (/^(?:battery|how(?:'s| is) my battery|battery level)$/.test(text)) return { command: 'battery_status', args: {}, label: 'Battery status', hint: 'System' };
   if ((match = text.match(/^(?:turn )?wi-?fi (on|off)$/)) || (match = text.match(/^turn (on|off) (?:the )?wi-?fi$/))) {
@@ -91,6 +101,16 @@ export function matchQuickMacCommand(input: string): QuickMacCommand | null {
     return { command: 'open_settings', args: { pane }, label: `Open ${titleCase(match[1])} settings`, hint: 'System' };
   }
   return null;
+}
+
+// Typed questions and wake-phrase commands run a match without showing the
+// command bar's choices. "Search for …" and "find …" can mean a web search, so
+// only "find the file named …" style requests run the Finder search directly.
+const NAMED_FILE_SEARCH = /^(?:find|search for) (?:the |my |a )?files? (?:named|called) \S/i;
+export function matchDirectMacCommand(input: string): QuickMacCommand | null {
+  const quick = matchQuickMacCommand(input);
+  if (quick?.command === 'find_files' && !NAMED_FILE_SEARCH.test(String(input || '').trim())) return null;
+  return quick;
 }
 
 function titleCase(value: string) {

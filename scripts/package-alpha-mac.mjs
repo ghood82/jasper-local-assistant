@@ -12,6 +12,7 @@ import { assertHelpAssets } from '../desktop/offlineHelp.cjs';
 import { buildReleaseDependencyInventory } from './release-dependency-inventory.mjs';
 import releaseIdentity from '../desktop/releaseIdentity.cjs';
 import { findPrivateMarkers } from './private-release-markers.mjs';
+import { createWorkBrainScanner, isWorkBrainExempt, loadWorkBrainPhrases } from './work-brain-release-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -179,7 +180,18 @@ await assertReleasePrivacy(packagedAppRoot);
 // the bundle's signature broken, and macOS calls a downloaded app with a
 // broken signature "damaged" with no Open Anyway. Seal the whole bundle with
 // an ad-hoc signature; Developer ID signing replaces it for signed releases.
-await run('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+// Swift's linker does not consistently sign this standalone executable. Its
+// seal is checked separately during native approval on both architectures.
+// JASPER_MAC_SIGN_IDENTITY names a local code-signing certificate (for example
+// "Jasper Local Signing"). macOS ties privacy permissions such as Screen
+// Recording to the signer, so a stable identity keeps them across rebuilds;
+// an ad-hoc seal changes with every build. Unset, the seal stays ad hoc.
+const signIdentity = String(process.env.JASPER_MAC_SIGN_IDENTITY || '').trim() || '-';
+console.log(signIdentity === '-' ? 'Sealing Jasper ad hoc.' : `Signing Jasper with "${signIdentity}".`);
+const approvalHelper = path.join(packagedAppRoot, 'desktop/native/jasper-host-approval');
+await run('codesign', ['--force', '--digest-algorithm', 'sha256', '--sign', signIdentity, approvalHelper]);
+await run('codesign', ['--verify', '--strict', approvalHelper]);
+await run('codesign', ['--force', '--deep', '--sign', signIdentity, appPath]);
 await run('codesign', ['--verify', '--deep', '--strict', appPath]);
 await run('ditto', ['-c', '-k', '--norsrc', '--keepParent', outputName, zipPath], {
   cwd: releaseRoot,
@@ -423,6 +435,8 @@ async function assertReleasePrivacy(root) {
   const files = await listFiles(root);
   const envValueChecks = await releaseEnvValueChecks();
   const findings = new Map();
+  // The owner's Work Brain stays on this Mac: none of its people, projects or to-dos may ship.
+  const findWorkBrain = createWorkBrainScanner(loadWorkBrainPhrases().phrases);
 
   const addFinding = (kind, relativePath) => {
     findings.set(`${kind}:${relativePath}`, { kind, relativePath });
@@ -443,6 +457,9 @@ async function assertReleasePrivacy(root) {
     }
 
     for (const kind of findPrivateMarkers(text)) addFinding(kind, relativePath);
+    if (!isWorkBrainExempt(relativePath)) {
+      for (const hint of findWorkBrain(text)) addFinding(`Work Brain content ${hint}`, relativePath);
+    }
 
     for (const { key, pattern } of envValueChecks) {
       if (pattern.test(text)) addFinding(`local env value embedded: ${key}`, relativePath);

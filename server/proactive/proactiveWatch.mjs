@@ -9,6 +9,7 @@
 // voice model as a line to say, so it must carry no instructions.
 
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createTransactionQueue } from '../storageTransactions.mjs';
 
 export const PROACTIVE_SOURCES = ['calendar', 'email', 'messages', 'wave', 'teams'];
@@ -47,6 +48,7 @@ const CALENDAR_WINDOW_MS = DAY_MS;
 const CALENDAR_ADDED_NOTICE_MS = 2 * HOUR_MS;
 const CALENDAR_REMOVED_NOTICE_MS = 6 * HOUR_MS;
 const CALENDAR_URGENT_MS = 3 * HOUR_MS;
+const CALENDAR_START_NOTICE_MS = 10 * MINUTE_MS;
 const CALENDAR_READ_LIMIT = 60;
 
 // Words that read as an instruction to an assistant. A label containing any of
@@ -117,8 +119,15 @@ export function calendarSnapshot(events = []) {
   return snapshot;
 }
 
+function calendarStartNoticeKey(event, startMs) {
+  // Copies on different accounts share a notice. Persist no event titles.
+  const titleKey = String(event.title || '').trim().toLowerCase() || String(event.id);
+  return 'calendar:starting_soon:' + createHash('sha256').update(JSON.stringify([titleKey, startMs])).digest('hex');
+}
+
 export function calendarAlerts(events = [], previous = null, { nowMs, timeZone } = {}) {
   const alerts = [];
+  const upcoming = new Set();
   const timed = events
     .filter(event => !event.isAllDay)
     .map(event => ({ ...event, startMs: parseMs(event.startDate), endMs: parseMs(event.endDate) }))
@@ -161,7 +170,8 @@ export function calendarAlerts(events = [], previous = null, { nowMs, timeZone }
       const startMs = parseMs(now.start);
       if (!Number.isFinite(startMs) || startMs <= nowMs || startMs >= nowMs + CALENDAR_WINDOW_MS) continue;
       const event = timed.find(item => item.id === id);
-      const name = speakableLabel(event?.title);
+      if (!event || event.endMs <= event.startMs) continue;
+      const name = speakableLabel(event.title);
       const shown = bannerText(event?.title || 'An event', 80);
       const before = previous[id];
       if (before) {
@@ -169,17 +179,20 @@ export function calendarAlerts(events = [], previous = null, { nowMs, timeZone }
         if (!Number.isFinite(beforeMs) || beforeMs === startMs) continue;
         const from = timeLabel(beforeMs, nowMs, timeZone);
         const to = timeLabel(startMs, nowMs, timeZone);
+        const imminent = startMs - nowMs <= CALENDAR_START_NOTICE_MS;
+        const dedupeKey = imminent ? calendarStartNoticeKey(event, startMs) : `calendar:moved:${id}:${now.start}`;
+        if (imminent) upcoming.add(dedupeKey);
         alerts.push({
           source: 'calendar',
           kind: 'moved',
-          dedupeKey: `calendar:moved:${id}:${now.start}`,
+          dedupeKey,
           title: 'Calendar change',
           message: `"${shown}" moved from ${from} to ${to}.`,
           spokenText: `Heads up: ${name ? name : 'one of your events'} moved from ${from} to ${to}.`,
           priority: startMs - nowMs <= CALENDAR_URGENT_MS ? 'time_sensitive' : 'normal',
           expiresAt: new Date(startMs).toISOString(),
         });
-      } else if (startMs - nowMs <= CALENDAR_ADDED_NOTICE_MS) {
+      } else if (startMs - nowMs > CALENDAR_START_NOTICE_MS && startMs - nowMs <= CALENDAR_ADDED_NOTICE_MS) {
         const at = timeLabel(startMs, nowMs, timeZone);
         alerts.push({
           source: 'calendar',
@@ -209,6 +222,27 @@ export function calendarAlerts(events = [], previous = null, { nowMs, timeZone }
         expiresAt: new Date(beforeMs).toISOString(),
       });
     }
+  }
+  // This also runs on the initial snapshot. An existing appointment can
+  // become time-sensitive without its calendar entry changing.
+  for (const event of timed) {
+    if (event.startMs <= nowMs || event.endMs <= event.startMs || event.startMs - nowMs > CALENDAR_START_NOTICE_MS) continue;
+    const label = String(event.title || '').trim();
+    const dedupeKey = calendarStartNoticeKey(event, event.startMs);
+    if (upcoming.has(dedupeKey)) continue;
+    upcoming.add(dedupeKey);
+    const at = timeLabel(event.startMs, nowMs, timeZone);
+    const name = speakableLabel(label) || 'Your calendar event';
+    alerts.push({
+      source: 'calendar',
+      kind: 'starting_soon',
+      dedupeKey,
+      title: 'Upcoming event',
+      message: `${bannerText(label || 'Your calendar event', 80)} starts at ${at}.`,
+      spokenText: `${name} starts at ${at}.`,
+      priority: 'time_sensitive',
+      expiresAt: new Date(event.startMs).toISOString(),
+    });
   }
   return alerts;
 }
@@ -532,6 +566,7 @@ export function createProactiveWatch({
   read,
   notify,
   now = () => Date.now(),
+  onHabitTick,
   intervalMs = DEFAULT_INTERVAL_MS,
   timeZone = undefined,
   isPaused = () => false,
@@ -550,13 +585,22 @@ export function createProactiveWatch({
   let running = null;
   let tick = 0;
 
-  async function load() {
-    if (state) return state;
+  async function readSavedState() {
     const text = await fs.readFile(statePath, 'utf8').catch(() => '');
     let parsed = null;
     try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
-    state = normalizeState(parsed, defaultEnabled);
+    return normalizeState(parsed, defaultEnabled);
+  }
+
+  async function load() {
+    if (!state) state = await readSavedState();
     return state;
+  }
+
+  // The dashboard needs only the switch, even during a slow provider read.
+  // A cold read here never replaces the watcher's transaction-owned state.
+  async function noticesEnabled() {
+    return available && (state ?? await readSavedState()).enabled;
   }
 
   async function save() {
@@ -703,6 +747,11 @@ export function createProactiveWatch({
     const sent = [];
     if (!state.enabled && !force) return { ran, sent };
     if (isPaused()) return { ran, sent, paused: true };
+    // Manual or source-specific checks never generate habit notices.
+    if (onHabitTick && !force && !sources) {
+      try { await onHabitTick(state.enabled && available); }
+      catch { log('Habit Coach could not finish its check.'); }
+    }
     // A forced check runs every source and leaves the schedule where it was.
     if (!force) tick += 1;
     for (const source of PROACTIVE_SOURCES) {
@@ -767,7 +816,7 @@ export function createProactiveWatch({
         ? 'Proactive watch only runs on a Mac.'
         : !state.enabled
           ? 'Proactive watch is off. Nothing is being checked in the background.'
-          : `Jasper checks ${watching.join(', ') || 'nothing'} in the background (${cadenceText(minutes)}). It tells you about every new text and when Teams shows more unread, and about the rest only when something needs you. Checks pause while the Mac sleeps, while the kill switch is on, or once Jasper is quit.`,
+          : `Jasper checks ${watching.join(', ') || 'nothing'} in the background (${cadenceText(minutes)}). It gives you a heads-up in the ten minutes before a timed calendar event, alerts on conflicts and last-minute changes, and checks for new texts and more unread in Teams. Checks pause while the Mac sleeps, while the kill switch is on, or once Jasper is quit.`,
       notJudged: 'Whether a meeting is prepared for, and whether a Wave action item is assigned to you rather than someone else, cannot be judged by rules, so Jasper does not alert on those yet.',
     };
   }
@@ -829,5 +878,5 @@ export function createProactiveWatch({
     });
   }
 
-  return { start, stop, checkNow, status, setEnabled, handleAction, archiveForReset };
+  return { start, stop, checkNow, status, noticesEnabled, setEnabled, handleAction, archiveForReset };
 }

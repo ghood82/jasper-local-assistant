@@ -1,9 +1,12 @@
+import { builtInCapabilityAnswer, capabilityInstructions } from '../knowledge/jasperCapabilities';
 import { NativeMacRecognition, nativeSpeechBridge } from './nativeMacRecognition';
 import { voiceProfileAllowsTools } from '../constants';
 import { ToolName } from '../types';
 import { executeLocalAgentAction } from '../utils/computerAgent';
 import { publishMicLevel } from '../utils/eyeSignals';
 import { friendlyAgentError, matchQuickMacCommand } from '../utils/macControl';
+import { documentCommand } from '../utils/userFiles';
+import { dashboardCommand } from '../utils/dashboardRouting';
 import { userAddressInstruction } from '../utils/personalSettings';
 import { syntheticSyllables } from '../utils/syntheticSpeech';
 import { AudioSinkError } from './liveVoiceTypes';
@@ -46,7 +49,7 @@ function parseLookup(reply: string) {
 // These deterministic commands describe reversible Mac controls or read-only status.
 // Only an exact user phrase matched by matchQuickMacCommand can invoke them.
 const QUICK_COMMANDS = new Set(['volume_up', 'volume_down', 'set_volume', 'mute', 'unmute', 'media',
-  'now_playing', 'dark_mode', 'brightness', 'tile_window', 'show_desktop', 'battery_status']);
+  'now_playing', 'dark_mode', 'brightness', 'tile_window', 'show_desktop', 'battery_status', 'codex_draft', 'open_settings', 'focus_app']);
 
 type VoiceCallbacks = Parameters<LiveVoiceService['connect']>;
 interface VoiceSession {
@@ -94,6 +97,13 @@ export class LocalCliVoiceService implements LiveVoiceService {
   private speechLevelTimer = 0;
   private history: { role: 'user' | 'assistant'; text: string }[] = [];
   private turnCounter = 0;
+  private turnLifetime = new AbortController();
+
+  private beginNextTurn() {
+    this.turnLifetime.abort();
+    this.turnLifetime = new AbortController();
+    return ++this.turnCounter;
+  }
   private suppressUntilMs = 0;
 
   async connect(...callbacks: VoiceCallbacks) {
@@ -155,7 +165,7 @@ export class LocalCliVoiceService implements LiveVoiceService {
             options.onUserSpeechActivity?.();
             if (!hearingSpeech) {
               hearingSpeech = true;
-              this.turnCounter++;
+              this.beginNextTurn();
               options.onUserSpeechStart?.();
             }
             if (!finalText.trim()) return;
@@ -209,7 +219,7 @@ export class LocalCliVoiceService implements LiveVoiceService {
   private acceptTranscript(text: string) {
     const session = this.session;
     if (!session || !this.connected) return;
-    const turn = ++this.turnCounter;
+    const turn = this.beginNextTurn();
     session.onTranscript?.('user', text);
     // App can take ownership synchronously during transcription (e.g. morning briefing).
     if (turn !== this.turnCounter || this.options.wakeOnly || this.options.transcriptionOnly) return;
@@ -219,21 +229,30 @@ export class LocalCliVoiceService implements LiveVoiceService {
   private async answerUserTurn(userText: string, turn: number, session: VoiceSession) {
     const toolsAllowed = voiceProfileAllowsTools(this.options.voiceProfileId);
     const quick = toolsAllowed && matchQuickMacCommand(userText);
+    const capabilityAnswer = toolsAllowed && builtInCapabilityAnswer(userText);
     try {
       let reply: string;
-      if (quick && QUICK_COMMANDS.has(quick.command)) {
+      const navigation = toolsAllowed && dashboardCommand(userText);
+      const file = toolsAllowed && documentCommand(userText);
+      if (capabilityAnswer) {
+        reply = capabilityAnswer;
+      } else if (file) {
+        reply = String(await session.onToolCall(ToolName.FILES, file));
+      } else if (navigation) {
+        reply = String(await session.onToolCall(ToolName.DASHBOARD, navigation));
+      } else if (quick && QUICK_COMMANDS.has(quick.command)) {
         reply = String(await session.onToolCall(ToolName.MAC_CONTROL, { command: quick.command, ...quick.args }) || quick.label);
       } else {
         const context = this.history.slice(-6).map(entry => `${entry.role}: ${entry.text}`).join('\n');
         const response = await executeLocalAgentAction('ai_complete', {
           component: 'brain', maxTokens: 700,
-          system: [SPEECH_SYSTEM, userAddressInstruction(), toolsAllowed ? TOOL_INSTRUCTIONS : 'Answer conversationally. You have no tools.'].join('\n'),
+          system: [SPEECH_SYSTEM, userAddressInstruction(), toolsAllowed ? capabilityInstructions + '\n' + TOOL_INSTRUCTIONS : 'Answer conversationally. You have no tools.'].join('\n'),
           prompt: context ? `${context}\nuser: ${userText}` : userText,
         });
         if (turn !== this.turnCounter) return;
         reply = String(response?.text || '').trim();
         const lookup = toolsAllowed && parseLookup(reply);
-        if (lookup) reply = String(await session.onToolCall(lookup.tool, lookup.args) || 'No result.');
+        if (lookup) reply = String(await session.onToolCall(lookup.tool, lookup.args, this.turnLifetime.signal) || 'No result.');
       }
       if (turn !== this.turnCounter) return;
       if (!reply.trim()) throw new Error('Your CLI returned an empty answer.');
@@ -293,7 +312,7 @@ export class LocalCliVoiceService implements LiveVoiceService {
 
   private close(error = new Error('Mac Voice connection cancelled.')) {
     this.connected = false;
-    this.turnCounter++;
+    this.beginNextTurn();
     this.startListening = undefined;
     if (typeof window !== 'undefined') this.pauseListening();
     this.stopSpeaking();
@@ -325,7 +344,7 @@ export class LocalCliVoiceService implements LiveVoiceService {
   speakText(text: string) { return this.speak(text, true); }
   suppressGenericAssistantOutput(ms = 3000) {
     this.suppressUntilMs = Date.now() + ms;
-    this.turnCounter++;
+    this.beginNextTurn();
     this.stopSpeaking();
   }
   sendTextCommand(text: string) {

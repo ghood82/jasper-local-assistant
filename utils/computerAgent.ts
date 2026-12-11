@@ -1,3 +1,5 @@
+import { rememberDocument } from './recentDocument.js';
+
 type LogFunction = (msg: string, source: 'SYSTEM' | 'JARVIS' | 'USER') => void;
 export type TerminalApprovalMode = 'always_ask' | 'read_only_auto' | 'project_safe_auto';
 
@@ -158,7 +160,7 @@ function localAgentSleep(ms: number) {
 }
 
 function isRetrySafeLocalAgentAction(action: string, args: any = {}) {
-  if (args?.confirmed === true) return false;
+  if (args?.confirmed === true || (action === 'read_file' && args?.openInApp)) return false;
   return RETRY_SAFE_LOCAL_AGENT_ACTIONS.has(action);
 }
 
@@ -259,7 +261,11 @@ type LocalAgentActionOptions = {
 export async function executeLocalAgentAction(action: string, args: any = {}, timeoutMs?: number, options: LocalAgentActionOptions = {}, attempt = 0): Promise<any> {
   const startedAt = performance.now();
   const requestId = createLocalAgentRequestId(action);
-  const effectiveTimeoutMs = localAgentTimeoutForAction(action, timeoutMs);
+  const requestedMs = localAgentTimeoutForAction(action, timeoutMs);
+  const nativeReview = ['set_action_permission', 'restore_connector', 'mac_control', 'open_app', 'set_kill_switch'].includes(action)
+    || (action === 'read_file' && args?.openInApp === true);
+  // Native authentication may take up to a minute before the action begins.
+  const effectiveTimeoutMs = nativeReview ? Math.max(requestedMs, 75000) : requestedMs;
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
@@ -303,6 +309,9 @@ export async function executeLocalAgentAction(action: string, args: any = {}, ti
       (error as any).errorCode = result?.errorCode;
       // Lets callers tell "needs the user's yes" apart from a real failure.
       (error as any).agentStatus = typeof result?.status === 'string' ? result.status : undefined;
+      if (action === 'openai_web_search' && result?.status === 'confirmation_required') {
+        (error as any).searchDestination = result.searchDestination;
+      }
       (error as any).errorSyscall = result?.errorSyscall;
       (error as any).errorPath = result?.errorPath;
       if (action === 'list_memory_records' && Array.isArray(result?.unavailableKinds)) {
@@ -321,6 +330,7 @@ export async function executeLocalAgentAction(action: string, args: any = {}, ti
         timeoutMs: effectiveTimeoutMs,
       });
     }
+    if (action === 'read_file' || action === 'write_file' || action === 'export_docx') rememberDocument(result.path);
     return result;
   } catch (error: any) {
     if (error?.name === 'AbortError') {

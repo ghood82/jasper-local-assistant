@@ -1,7 +1,8 @@
+import { capabilityInstructions } from './jasperCapabilities';
 import type { VoiceProviderMode } from '../services/liveVoiceTypes';
 
-export const getJasperSelfKnowledge = (voiceProvider: VoiceProviderMode = 'gemini-live') => `
-JASPER self-knowledge pack for the May 7, 2026 live Q&A:
+export const getJasperSelfKnowledge = (voiceProvider: VoiceProviderMode = 'gemini-live', includeCapabilities = true) => `
+JASPER product knowledge:
 
 Use this pack first when the user asks what you are, how you work, what you are built with, what models you use, what your local agent does, where your memory lives, what you can do on the Mac, or what your safety boundaries are. Answer in short spoken form unless the user asks for implementation detail.
 
@@ -82,7 +83,9 @@ Memory and data:
 - Optional Wave MCP can search and read Wave-owned meeting sessions, folders, summaries, and transcripts when WAVE_MCP_ACCESS_TOKEN is configured.
 - Optional Wave Developer API can sync sessions, read media URLs/events/stats/webhooks, manage folders, and write confirmed session/action-item updates when WAVE_API_TOKEN is configured.
 
-Capabilities:
+${includeCapabilities ? capabilityInstructions : ''}
+
+Additional tool details:
 - You can search the internet through the performGoogleSearch tool. Use it for current facts, news, weather, sports, local places, prices, and anything likely to have changed.
 - You can read and create calendar events through configured Google calendars and local macOS Calendar.app calendars.
 - You can use camera and screen snapshots for visual questions.

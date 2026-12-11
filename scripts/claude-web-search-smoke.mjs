@@ -302,7 +302,7 @@ assert.ok(isUntrustedAction('claude_web_search'), 'web text is screened for inje
   assert.match(failure.message, /^Claude: Claude Code is not signed in on this Mac\. Run `claude auth login` in Terminal, then try again\. OpenAI: OpenAI is not set up\. x+…$/);
   assert.doesNotMatch(failure.message, /requestId|action=/, 'request details stay out of what Jasper says');
   const spoken = agentSearchFailureText(failure);
-  assert.match(spoken, /^Search unavailable\. No Google key is saved, and the accounts on this Mac could not run the search\. Claude: /);
+  assert.match(spoken, /^Search unavailable\. The accounts on this Mac could not run the search\. Claude: /);
   assert.ok(spoken.length < 420);
 }
 
@@ -369,10 +369,45 @@ assert.ok(isUntrustedAction('claude_web_search'), 'web text is screened for inje
     assert.deepEqual(requests.map(entry => entry.split(' ')[1]), ['claude_web_search', 'openai_web_search']);
     assert.equal(backup.text, `Answer from the key. (${NO_SOURCES_NOTE})`);
 
+    const query = 'history of the public library';
+    const challenged = { ok: false, status: 'confirmation_required', message: 'Permission required.' };
+    const prompts = [];
+    const approve = async (provider, preview) => { prompts.push([provider, preview]); return true; };
+    agent = (action, args) => args.confirmed ? { ok: true, text: 'Founded in 1890.', sources: [] } : challenged;
+    requests.length = 0;
+    const approved = await executeWebSearch('', query, addLog, approve);
+    assert.deepEqual(prompts, [['Claude', query]]);
+    assert.deepEqual(requests, [
+      `agent claude_web_search ${JSON.stringify({ query })}`,
+      `agent claude_web_search ${JSON.stringify({ query, confirmed: true })}`,
+    ]);
+    assert.match(approved.text, /Founded in 1890/);
+
+    requests.length = 0;
+    const canceled = await executeWebSearch('', query, addLog, async () => false);
+    assert.deepEqual(canceled, { text: 'Web search canceled.', visualData: { type: 'none' } });
+    assert.deepEqual(requests, [`agent claude_web_search ${JSON.stringify({ query })}`]);
+
+    prompts.length = 0;
+    agent = (action, args) => !args.confirmed ? { ...challenged, searchDestination: 'gemini-subscription' }
+      : action === 'claude_web_search' ? { ok: false, message: 'Signed out.' }
+      : { ok: true, text: 'Answer.', sources: [] };
+    await executeWebSearch('', query, addLog, approve);
+    assert.deepEqual(prompts, [['Claude', query], ['English Wikipedia and Gemini', query]], 'an approval belongs to one provider');
+    assert.equal(requests.at(-1), `agent openai_web_search ${JSON.stringify({ query, confirmed: true, searchDestination: 'gemini-subscription' })}`);
+
+    requests.length = 0;
+    prompts.length = 0;
+    agent = action => action === 'claude_web_search' ? { ok: false, message: 'Signed out.' } : challenged;
+    const unknown = await executeWebSearch('', query, addLog, approve);
+    assert.deepEqual(prompts, [], 'an unidentified destination cannot be approved');
+    assert.match(unknown.text, /could not identify the search provider/);
+    assert.equal(requests.length, 2);
+
     requests.length = 0;
     agent = action => ({ ok: false, message: action === 'claude_web_search' ? 'Claude Code is not signed in on this Mac.' : 'OpenAI is not set up.' });
     const failed = await executeWebSearch('', 'latest comet sighting', addLog);
-    assert.equal(failed.text, 'Search unavailable. No Google key is saved, and the accounts on this Mac could not run the search. Claude: Claude Code is not signed in on this Mac. OpenAI: OpenAI is not set up.');
+    assert.equal(failed.text, 'Search unavailable. The accounts on this Mac could not run the search. Claude: Claude Code is not signed in on this Mac. OpenAI: OpenAI is not set up.');
     assert.deepEqual(failed.visualData, { type: 'none' }, 'a failed search shows no results');
     assert.equal(requests.some(entry => entry.startsWith('unexpected')), false);
   } finally {

@@ -385,3 +385,96 @@ test('Finish setup rechecks a CLI login that expired while the wizard was open',
   await expect(finish).toBeDisabled();
   expect(await page.evaluate(() => localStorage.getItem('jasper-first-run-setup-v1'))).not.toBe('complete');
 });
+
+test('Allow Mac access asks macOS, falls back to the exact pane, and offers Quit & Reopen once Screen Recording is on', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    await route.fulfill({ headers: mockHeaders, json: {
+      ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: true } },
+      security: { killSwitch: false }, nativeContext: { permissionMatrix: [] },
+    } });
+  });
+  await page.addInitScript(() => {
+    const mac: any = { statuses: { microphone: 'not-determined', camera: 'denied', screen: 'denied' }, requests: [], opened: [], relaunched: 0 };
+    (window as any).fixtureMac = mac;
+    const answers: Record<string, () => any> = {
+      microphone: () => { mac.statuses.microphone = 'granted'; return { status: 'granted', ok: true, next: 'done', message: 'Microphone is allowed.' }; },
+      // In the real app a failed reset opens the exact pane and says one sentence.
+      camera: () => ({ status: 'denied', ok: false, next: 'settings', openedSettings: true,
+        message: 'Jasper could not reset Camera by itself, so System Settings is open: turn on Jasper Alpha there, then come back.' }),
+      screen: () => ({ status: 'denied', ok: false, next: 'settings', reset: true,
+        message: 'In System Settings, turn on Jasper Alpha under Screen & System Audio Recording, then choose Quit & Reopen.' }),
+    };
+    (window as any).jasperDesktop = {
+      macPermissions: async () => ({ ...mac.statuses, accessibility: 'granted', disk: 'review', hostReviewMode: 'team', hostReview: 'available' }),
+      requestMacPermission: async (kind: string) => { mac.requests.push(kind); return { kind, ...answers[kind]() }; },
+      openMacPermission: async (id: string) => { mac.opened.push(id); },
+      relaunch: async () => { mac.relaunched++; },
+      recoverHelper: async () => 'The installed helper is healthy.',
+      setLocalMacApprovals: async () => true,
+    };
+  });
+  const fixture = () => page.evaluate(() => (window as any).fixtureMac);
+  const comeBack = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await expect(wizard.getByText('Quick setup in 4 steps')).toBeVisible();
+  await wizard.getByRole('button', { name: /Allow Mac access/ }).click();
+  await expect(wizard.getByRole('heading', { name: 'Allow Mac access', exact: true })).toBeVisible();
+  await expect(wizard.getByText('Step 2 of 4')).toBeVisible();
+  const step = wizard.getByRole('group', { name: 'Allow Mac access' });
+  const row = (name: string) => step.getByRole('group', { name, exact: true });
+  await expect(row('Microphone').getByText('Not asked yet')).toBeVisible();
+  await expect(row('Camera').getByText('Off', { exact: true })).toBeVisible();
+  await expect(row('Screen Recording').getByText('Off', { exact: true })).toBeVisible();
+  await expect(wizard.getByText('0 of 3 allowed').first()).toBeVisible();
+
+  await row('Microphone').getByRole('button', { name: 'Allow Microphone' }).click();
+  await expect(row('Microphone').getByText('Allowed', { exact: true })).toBeVisible();
+  await expect(row('Microphone').getByRole('button', { name: 'Allow Microphone' })).toHaveCount(0);
+
+  await row('Camera').getByRole('button', { name: 'Allow Camera' }).click();
+  await expect(row('Camera').getByText(/could not reset Camera by itself/)).toBeVisible();
+  await row('Camera').getByRole('button', { name: 'Open System Settings for Camera' }).click();
+  await expect.poll(async () => (await fixture()).opened).toEqual(['camera']);
+  await page.evaluate(() => { (window as any).fixtureMac.statuses.camera = 'granted'; });
+  await comeBack();
+  await expect(row('Camera').getByText('Allowed', { exact: true })).toBeVisible();
+  await expect(row('Camera').getByRole('button', { name: 'Open System Settings for Camera' })).toHaveCount(0);
+
+  await row('Screen Recording').getByRole('button', { name: 'Allow Screen Recording' }).click();
+  await expect(row('Screen Recording').getByText(/turn on Jasper Alpha under Screen & System Audio Recording/)).toBeVisible();
+  await expect(row('Screen Recording').getByRole('button', { name: 'Quit & Reopen Jasper' })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).fixtureMac.statuses.screen = 'granted'; });
+  await comeBack();
+  const reopen = row('Screen Recording').getByRole('button', { name: 'Quit & Reopen Jasper' });
+  await expect(reopen).toBeVisible();
+  await expect(wizard.getByText('2 of 3 allowed').first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('setup-mac-access.png'), fullPage: true });
+  await reopen.click();
+  await expect.poll(async () => (await fixture()).relaunched).toBe(1);
+
+  // Test camera runs the same flow first and comes back here while macOS still needs the user.
+  await page.evaluate(() => { (window as any).fixtureMac.statuses.camera = 'denied'; });
+  await wizard.getByRole('button', { name: /Test voice/ }).click();
+  await wizard.getByRole('button', { name: 'Test camera', exact: true }).click();
+  await expect(wizard.getByRole('heading', { name: 'Allow Mac access', exact: true })).toBeVisible();
+  await expect(row('Camera').getByText(/could not reset Camera by itself/)).toBeVisible();
+  expect((await fixture()).requests).toEqual(['microphone', 'camera', 'screen', 'camera']);
+});
+
+test('Allow Mac access shows guidance only without the desktop bridge', async ({ page }) => {
+  await page.route('http://127.0.0.1:14267/**', async route => {
+    if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: mockHeaders }); return; }
+    await route.fulfill({ headers: mockHeaders, json: {
+      ok: true, runtime: { localAgent: { baseUrl: 'http://127.0.0.1:14267' }, providers: { openaiConfigured: true } }, security: { killSwitch: false },
+    } });
+  });
+  await page.goto('/?ui=presence');
+  const wizard = page.getByRole('dialog', { name: /Jasper Setup/ });
+  await wizard.getByRole('button', { name: /Allow Mac access/ }).click();
+  await expect(wizard.getByText('Mac app only').first()).toBeVisible();
+  await expect(wizard.getByRole('note', { name: 'Mac access guidance' })).toContainText('This window cannot change Mac permissions');
+  await expect(wizard.getByRole('button', { name: /^Allow (Microphone|Camera|Screen Recording)$/ })).toHaveCount(0);
+});

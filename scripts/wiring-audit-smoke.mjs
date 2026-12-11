@@ -60,7 +60,7 @@ const commandBar = read('components/experience/CommandBar.tsx');
 const destinations = [...commandBar.slice(commandBar.indexOf('const DESTINATIONS'), commandBar.indexOf('const STARTERS')).matchAll(/id: '([a-z#-]+)'/g)].map((m) => m[1]);
 const routing = read('utils/dashboardRouting.ts');
 const labels = routing.slice(routing.indexOf('DASHBOARD_VIEW_LABELS'), routing.indexOf('};'));
-const panels = read('components/AiModelsPanel.tsx') + read('components/MacControlPanel.tsx') + read('components/ConnectorsPanel.tsx');
+const panels = read('components/AiModelsPanel.tsx') + read('components/MacControlPanel.tsx') + read('components/ConnectorsPanel.tsx') + read('components/HabitCoachPanel.tsx') + read('components/MacAccessPanel.tsx');
 // Overlay destinations open a full-screen screen instead of a dashboard view;
 // App.tsx must handle each one before the view check.
 const overlays = { 'work-brain': "destination === 'work-brain'" };

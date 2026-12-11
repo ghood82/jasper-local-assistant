@@ -64,9 +64,12 @@ let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 termination.setEventHandler { finish("rejected") }
 termination.resume()
 
+let enrollment = request.action == "enable_local_mac_approvals"
 let alert = NSAlert()
-alert.messageText = "Review this one Jasper action"
-alert.informativeText = "Review the full action, arguments and session below. Authenticate authorizes only this request, once, for up to 60 seconds. Your Mac handles its password; Jasper never receives it."
+alert.messageText = enrollment ? "Enable local Mac approvals for Jasper?" : "Review this one Jasper action"
+alert.informativeText = enrollment
+    ? "Allow this installed copy to ask you before running sensitive actions. Each future request still needs its own approval. Only enable a copy you downloaded from your trusted Jasper source."
+    : "Review the full action, arguments and session below. Authenticate authorizes only this request, once, for up to 60 seconds. Your Mac handles its password; Jasper never receives it."
 alert.addButton(withTitle: "Authenticate…")
 alert.addButton(withTitle: "Cancel")
 alert.buttons[0].keyEquivalent = ""
@@ -98,7 +101,7 @@ var evaluationError: NSError?
 guard freshContext.canEvaluatePolicy(.deviceOwnerAuthentication, error: &evaluationError) else { finish("unavailable"); exit(0) }
 // No setCredential or application password field: macOS owns the password fallback.
 freshContext.evaluatePolicy(.deviceOwnerAuthentication,
-    localizedReason: "Authorize the exact Jasper action you just reviewed: \(request.action)") { success, _ in
+    localizedReason: enrollment ? "Enable approval prompts for this Jasper build" : "Authorize the exact Jasper action you just reviewed: \(request.action)") { success, _ in
     DispatchQueue.main.async {
         finish(success && Date().timeIntervalSince1970 * 1000 < request.expiresAt ? "approved" : "rejected")
     }

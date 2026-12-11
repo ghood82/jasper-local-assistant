@@ -16,10 +16,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { openDocument } from './openDocument.mjs';
+import { acceptChosenDocument, wasChosenDocument } from './chosenDocuments.mjs';
+import { replaceWordText } from './editWord.mjs';
 import { shellMinimalEnv } from '../security/subprocessEnv.mjs';
 import { DocxPackageMissingError, markdownToDocxBuffer } from './markdownDocx.mjs';
 
 const execFileAsync = promisify(execFile);
+const activeFileWrites = new Set();
 
 export const USER_FILE_FOLDERS = ['Downloads', 'Documents', 'Desktop'];
 const PLAIN_TEXT = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv']);
@@ -109,11 +113,14 @@ export function createUserFiles({
   blockedRoots = [],
   writeBlockedRoots = [],
   backupDir = '',
+  exportDir = '',
   platform = process.platform,
   run = execFileAsync,
+  reviewOpen = async () => { throw new Error('Open the Jasper desktop app to review this document.'); },
   now = () => new Date(),
 } = {}) {
   const roots = folders.map(name => ({ name, lexical: path.join(homeDir, name) }));
+  if (exportDir) roots.push({ name: 'Jasper Exports', lexical: path.resolve(exportDir) });
   const folderList = `${folders.slice(0, -1).join(', ')} and ${folders[folders.length - 1]}`;
   const blocked = blockedRoots.filter(Boolean).map(root => path.resolve(root));
   const writeBlocked = writeBlockedRoots.filter(Boolean).map(root => path.resolve(root));
@@ -141,7 +148,9 @@ export function createUserFiles({
     }
   }
 
-  const displayPath = absolute => (inside(homeDir, absolute) ? path.relative(homeDir, absolute) || '~' : absolute);
+  const displayPath = absolute => exportDir && inside(exportDir, absolute)
+    ? path.join('Jasper Exports', path.relative(exportDir, absolute))
+    : inside(homeDir, absolute) ? path.relative(homeDir, absolute) || '~' : absolute;
   const folderOf = absolute => roots.find(root => inside(root.lexical, absolute))?.name || 'that';
 
   function permissionFailure(folder) {
@@ -157,20 +166,24 @@ export function createUserFiles({
     if (text === '~' || text.startsWith('~/')) text = path.join(homeDir, text.slice(2));
     if (!path.isAbsolute(text)) {
       const [first = '', ...rest] = text.split(/[\\/]+/).filter(Boolean);
-      const folder = folders.find(name => name.toLowerCase() === first.toLowerCase());
+      const folder = roots.find(root => root.name.toLowerCase() === first.toLowerCase());
       if (!folder) {
         return { error: failure('outside_allowed_folders', `Jasper can only open files in ${folderList}. Start the path with one of them, for example Downloads/${text}.`) };
       }
-      text = path.join(homeDir, folder, ...rest);
+      text = path.join(folder.lexical, ...rest);
     }
     return { absolute: path.resolve(text) };
   }
 
-  async function checkPath(raw, { forWrite = false } = {}) {
+  async function checkPath(raw, { forWrite = false, forEdit = false } = {}) {
     const requested = requestedPath(raw);
     if (requested.error) return requested.error;
     const { absolute } = requested;
-    const root = roots.find(item => inside(item.lexical, absolute));
+    const exportRoot = exportDir && roots.at(-1);
+    const isExport = exportRoot && inside(exportRoot.lexical, absolute);
+    let root = isExport ? exportRoot : roots.find(item => inside(item.lexical, absolute));
+    const selected = !root && await wasChosenDocument(absolute);
+    if (selected && (!forWrite || forEdit)) root = { name: 'Selected document', lexical: path.dirname(absolute) };
     if (!root) return failure('outside_allowed_folders', `Jasper can only open files in ${folderList}.`);
     const relative = path.relative(root.lexical, absolute);
     if (relative && relative.split(path.sep).some(part => part.startsWith('.'))) {
@@ -187,10 +200,14 @@ export function createUserFiles({
     if (blocked.some(item => inside(item, absolute) || inside(item, real))) {
       return failure('protected_path', "That's Jasper's own program folder. Jasper doesn't open it as a document.");
     }
-    if (forWrite && writeBlocked.some(item => inside(item, absolute) || inside(item, real))) {
+    if (isExport && (rootReal !== path.join(await realOrSelf(path.dirname(exportDir)), path.basename(exportDir))
+        || path.relative(root.lexical, absolute) !== realRelative || (forWrite && !forEdit))) {
+      return failure('protected_path', 'Use Jasper Documents to create an export. Existing exported Word files can be opened or edited by name.');
+    }
+    if (forWrite && !(isExport && forEdit) && writeBlocked.some(item => inside(item, absolute) || inside(item, real))) {
       return failure('protected_path', "That's Jasper's own data folder. Save to Downloads, Documents or Desktop instead, or use Jasper's documents for drafts.");
     }
-    return { ok: true, absolute, real, root, isRoot: !relative, display: displayPath(absolute), names: [...new Set([path.basename(absolute), path.basename(real)])] };
+    return { ok: true, absolute, real, root, selected, isRoot: !relative, display: selected ? absolute : displayPath(absolute), names: [...new Set([path.basename(absolute), path.basename(real)])] };
   }
 
   // Runs one file operation and turns macOS and file-system errors into plain
@@ -256,9 +273,12 @@ export function createUserFiles({
     const startedAt = Date.now();
     let scanned = 0;
     let stoppedEarly = false;
+    const visited = new Set();
     const queue = starts.map(start => ({ absolute: start.absolute, real: start.real, depth: 0 }));
     for (let next = 0; next < queue.length && !stoppedEarly; next += 1) {
       const current = queue[next];
+      if (visited.has(current.real)) continue;
+      visited.add(current.real);
       let entries;
       try {
         entries = await fs.readdir(current.real, { withFileTypes: true });
@@ -299,6 +319,7 @@ export function createUserFiles({
       total: matches.length,
       files: shown,
       ...(deniedFolders.length ? { deniedFolders } : {}),
+      incomplete: stoppedEarly,
     };
   }
 
@@ -369,6 +390,17 @@ export function createUserFiles({
         return failure('unsupported_type', `Jasper can read Word, PDF, RTF, text, Markdown, CSV and web-page files. ${unreadable} is ${type ? `a ${type} file` : 'a file without a type'}.`);
       }
       const extension = path.extname(checked.real).toLowerCase();
+      if (args.openInApp === true) {
+        if (platform !== 'darwin') return failure('needs_macos', 'Opening in a desktop app requires macOS.');
+        if (['.html', '.htm'].includes(extension)) return failure('unsupported_type', 'Ask me to read the saved web page.');
+        await reviewOpen(checked.real, args);
+        const current = await checkPath(rawPath);
+        if (!current.ok || current.real !== checked.real) return failure('file_changed', 'The file moved. Select the document again.');
+        const latest = await fs.stat(current.real);
+        if (stat.ino !== latest.ino || stat.dev !== latest.dev || stat.mtimeMs !== latest.mtimeMs) return failure('file_changed', 'The file changed. Select the document again.');
+        await openDocument(checked.real, run);
+        return { ok: true, path: checked.display, message: 'Opened ' + name + '.' };
+      }
       if (stat.size > MAX_READ_BYTES) return failure('too_large', `${name} is larger than 25 MB, too big for Jasper to read.`);
 
       let raw;
@@ -417,80 +449,114 @@ export function createUserFiles({
     return backupPath;
   }
 
+  async function editWordFile(args, checked) {
+    if (checked.names.some(name => SENSITIVE_NAME.test(name) || path.extname(name).toLowerCase() !== '.docx')) {
+      return failure('unsupported_type', 'Choose a Word .docx document to edit.');
+    }
+    const name = path.basename(checked.real);
+    const temp = path.join(path.dirname(checked.real), '.' + randomUUID() + '.tmp');
+    try {
+      const stat = await fs.stat(checked.real);
+      if (!stat.isFile() || stat.size > MAX_READ_BYTES) return failure('unsupported_file', 'Choose a regular Word document under 25 MB.');
+      const original = await fs.readFile(checked.real);
+      const edited = await replaceWordText(original, args.findText, args.replacement);
+      await fs.writeFile(temp, edited, { flag: 'wx', mode: stat.mode & 0o777 });
+      const backupPath = await backupCopy(checked.real, name);
+      if (!(await fs.readFile(backupPath)).equals(original) || !(await fs.readFile(checked.real)).equals(original)) {
+        return failure('file_changed', 'The document changed during this edit. Read it again and retry.');
+      }
+      await fs.rename(temp, checked.real);
+      if (checked.selected) await acceptChosenDocument(checked.real);
+      return { ok: true, path: checked.display, backupPath, message: 'Edited ' + name + '. The previous version is in Jasper’s File Backups folder.' };
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+  }
+
   async function writeFile(args = {}) {
     const rawPath = args.path || args.file;
     return guarded(rawPath, async () => {
-      if (typeof args.content !== 'string') return failure('content_required', 'write_file needs the full text to save as content.');
-      if (args.content.length > MAX_WRITE_CHARS) return failure('too_large', 'That is more text than Jasper saves in one file (2 million characters).');
-      const checked = await checkPath(rawPath, { forWrite: true });
+      const checked = await checkPath(rawPath, { forWrite: true, forEdit: args.edit === true });
       if (!checked.ok) return checked;
-      if (checked.isRoot) return failure('path_required', `Give the file a name, for example ${checked.display}/notes.docx.`);
-      const existing = await fs.stat(checked.real).catch(error => {
-        if (error?.code === 'ENOENT') return null;
-        throw error;
-      });
-      if (existing?.isDirectory()) return failure('is_folder', `${checked.display} is a folder. Give the file a name inside it.`);
-      const name = path.basename(checked.absolute);
-      const extension = path.extname(name).toLowerCase();
-      if (!extension) return failure('type_required', `Add a file type to ${name}: .docx for Word, or .md, .txt or .csv.`);
-      if (!WRITABLE_EXTENSIONS.has(extension)) {
-        return failure('unsupported_type', `Jasper saves Word (.docx), Markdown (.md), text (.txt) and CSV (.csv) files, not ${extension}.`);
-      }
-      if (checked.names.some(item => SENSITIVE_NAME.test(item))) return failure('sensitive_file', `Jasper won't write a file named like it holds passwords or keys (${name}).`);
-      if (path.extname(checked.real).toLowerCase() !== extension) {
-        return failure('unsupported_type', `${checked.display} is a link to a different kind of file, so Jasper won't write through it.`);
-      }
-      if (existing && !existing.isFile()) return failure('not_a_file', `${checked.display} isn't a regular file, so Jasper won't replace it.`);
-      if (existing && args.overwrite !== true) {
-        return failure('file_exists',
-          `${checked.display} already exists. Ask the user whether to replace it (Jasper keeps a backup of the old one) or save under a new name.`,
-          { path: checked.display });
-      }
-
-      const data = extension === '.docx'
-        ? await markdownToDocxBuffer({ title: String(args.title || '').trim() || path.basename(name, extension), content: args.content })
-        : Buffer.from(args.content.endsWith('\n') ? args.content : `${args.content}\n`, 'utf8');
-
-      const folder = path.dirname(checked.real);
-      await fs.mkdir(folder, { recursive: true });
-      const backupPath = existing ? await backupCopy(checked.real, name) : '';
-      const temp = path.join(folder, `.${name}.jasper-${randomUUID().slice(0, 8)}.tmp`);
-      await fs.writeFile(temp, data, { flag: 'wx', mode: existing ? 0o600 : 0o644 });
+      if (activeFileWrites.has(checked.real)) return failure('busy', 'This file is being saved. Try again after the save.');
+      activeFileWrites.add(checked.real);
       try {
-        if (existing) {
-          // The new version keeps the old one's permissions, so a private
-          // document stays private.
-          await fs.chmod(temp, existing.mode & 0o777);
-          await fs.rename(temp, checked.real);
-        } else {
-          // Link, then remove the temporary name: a file that appeared in the
-          // meantime is never replaced.
-          try {
-            await fs.link(temp, checked.real);
-          } catch (error) {
-            if (error?.code === 'EEXIST') throw error;
-            await fs.copyFile(temp, checked.real, fsConstants.COPYFILE_EXCL);
-          }
-          await fs.rm(temp, { force: true });
-        }
-      } catch (error) {
-        await fs.rm(temp, { force: true });
-        if (error?.code === 'EEXIST') {
-          return failure('file_exists', `${checked.display} was just created by something else. Save under a new name.`, { path: checked.display });
-        }
-        throw error;
+        return args.edit === true ? await editWordFile(args, checked) : await saveFile(args, checked);
+      } finally {
+        activeFileWrites.delete(checked.real);
       }
-      const where = path.dirname(checked.display);
-      return {
-        ok: true,
-        message: `${existing ? 'Replaced' : 'Saved'} ${name} in ${where}.${backupPath ? ' The old version is kept in Jasper\'s File Backups folder.' : ''}`,
-        path: checked.display,
-        name,
-        bytes: data.length,
-        replaced: Boolean(existing),
-        ...(backupPath ? { backupPath } : {}),
-      };
     });
+  }
+
+  async function saveFile(args, checked) {
+    if (typeof args.content !== 'string') return failure('content_required', 'write_file needs the full text to save as content.');
+    if (args.content.length > MAX_WRITE_CHARS) return failure('too_large', 'That is more text than Jasper saves in one file (2 million characters).');
+    if (checked.isRoot) return failure('path_required', `Give the file a name, for example ${checked.display}/notes.docx.`);
+    const existing = await fs.stat(checked.real).catch(error => {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (existing?.isDirectory()) return failure('is_folder', `${checked.display} is a folder. Give the file a name inside it.`);
+    const name = path.basename(checked.absolute);
+    const extension = path.extname(name).toLowerCase();
+    if (!extension) return failure('type_required', `Add a file type to ${name}: .docx for Word, or .md, .txt or .csv.`);
+    if (!WRITABLE_EXTENSIONS.has(extension)) {
+      return failure('unsupported_type', `Jasper saves Word (.docx), Markdown (.md), text (.txt) and CSV (.csv) files, not ${extension}.`);
+    }
+    if (checked.names.some(item => SENSITIVE_NAME.test(item))) return failure('sensitive_file', `Jasper won't write a file named like it holds passwords or keys (${name}).`);
+    if (path.extname(checked.real).toLowerCase() !== extension) {
+      return failure('unsupported_type', `${checked.display} is a link to a different kind of file, so Jasper won't write through it.`);
+    }
+    if (existing && !existing.isFile()) return failure('not_a_file', `${checked.display} isn't a regular file, so Jasper won't replace it.`);
+    if (existing && args.overwrite !== true) {
+      return failure('file_exists',
+        `${checked.display} already exists. Ask the user whether to replace it (Jasper keeps a backup of the old one) or save under a new name.`,
+        { path: checked.display });
+    }
+
+    const data = extension === '.docx'
+      ? await markdownToDocxBuffer({ title: String(args.title || '').trim() || path.basename(name, extension), content: args.content })
+      : Buffer.from(args.content.endsWith('\n') ? args.content : `${args.content}\n`, 'utf8');
+
+    const folder = path.dirname(checked.real);
+    await fs.mkdir(folder, { recursive: true });
+    const backupPath = existing ? await backupCopy(checked.real, name) : '';
+    const temp = path.join(folder, `.${name}.jasper-${randomUUID().slice(0, 8)}.tmp`);
+    await fs.writeFile(temp, data, { flag: 'wx', mode: existing ? 0o600 : 0o644 });
+    try {
+      if (existing) {
+        // The new version keeps the old one's permissions, so a private
+        // document stays private.
+        await fs.chmod(temp, existing.mode & 0o777);
+        await fs.rename(temp, checked.real);
+      } else {
+        // Link, then remove the temporary name: a file that appeared in the
+        // meantime is never replaced.
+        try {
+          await fs.link(temp, checked.real);
+        } catch (error) {
+          if (error?.code === 'EEXIST') throw error;
+          await fs.copyFile(temp, checked.real, fsConstants.COPYFILE_EXCL);
+        }
+        await fs.rm(temp, { force: true });
+      }
+    } catch (error) {
+      await fs.rm(temp, { force: true });
+      if (error?.code === 'EEXIST') {
+        return failure('file_exists', `${checked.display} was just created by something else. Save under a new name.`, { path: checked.display });
+      }
+      throw error;
+    }
+    const where = path.dirname(checked.display);
+    return {
+      ok: true,
+      message: `${existing ? 'Replaced' : 'Saved'} ${name} in ${where}.${backupPath ? ' The old version is kept in Jasper\'s File Backups folder.' : ''}`,
+      path: checked.display,
+      name,
+      bytes: data.length,
+      replaced: Boolean(existing),
+      ...(backupPath ? { backupPath } : {}),
+    };
   }
 
   return { listFiles, readFile, writeFile, folders: folders.slice() };
