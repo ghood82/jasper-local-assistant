@@ -83,6 +83,8 @@ import {
   waveApiTestWebhook,
 } from './orchestration/waveApiClient.mjs';
 import {
+  detectWaveApp,
+  openWaveAppByName,
   waveDesktopStatus,
   waveStartRecording,
 } from './orchestration/waveDesktopClient.mjs';
@@ -6020,7 +6022,10 @@ async function openApp(args) {
   const requested = normalizeName(rawRequested);
   const mappedAppName = appMap[requested] || Object.entries(appMap).find(([key]) => requested.includes(key))?.[1];
 
-  if (mappedAppName) {
+  if (mappedAppName === 'Wave') {
+    const wave = await openWaveAppByName(rawRequested);
+    if (wave) return wave;
+  } else if (mappedAppName) {
     await execFileAsync('open', ['-a', mappedAppName]);
     return { ok: true, message: `Opened ${mappedAppName}.` };
   }
@@ -12430,6 +12435,8 @@ async function runtimeStatus() {
       },
       security: localAgentSecurity.status(),
       orchestration,
+      waveDesktopInstalled: (await detectWaveApp()).installed,
+      waveConnection: await waveConnectionSummary(),
       wave: getWaveAdapterStatus(),
       waveApi: getWaveApiStatus(),
       ob1: getOB1AdapterStatus(),
@@ -13780,7 +13787,7 @@ async function dispatchAction(action, args = {}) {
     case 'ob1_family_calendar':
       return ob1FamilyCalendar(args);
     case 'wave_status':
-      return { ok: true, message: 'Wave MCP status checked.', wave: getWaveAdapterStatus() };
+      return { ok: true, message: 'Wave MCP status checked.', wave: getWaveAdapterStatus(), waveConnection: await waveConnectionSummary() };
     case 'wave_memory_status':
       return waveMemoryStatus(args);
     case 'ingest_wave_session':
@@ -13798,7 +13805,7 @@ async function dispatchAction(action, args = {}) {
     case 'wave_get_transcript':
       return waveGetTranscript(args);
     case 'wave_api_status':
-      return { ok: true, message: 'Wave API status checked.', waveApi: getWaveApiStatus() };
+      return { ok: true, message: 'Wave API status checked.', waveApi: getWaveApiStatus(), waveConnection: await waveConnectionSummary() };
     case 'wave_desktop_status':
       return waveDesktopStatus();
     case 'wave_start_recording':

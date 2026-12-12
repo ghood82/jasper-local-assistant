@@ -10,7 +10,11 @@ import { guardExecution } from '../security/executionContext.mjs';
 const execFileAsync = guardExecution(promisify(execFile));
 
 const DEFAULT_WAVE_APP_NAME = 'Wave';
-const DEFAULT_WAVE_BUNDLE_ID = 'com.ma.waveapp';
+const WAVE_APP_DETAILS = {
+  'Wave AI Desktop': { bundleId: 'com.ma.waveapp.desktop', urlSchemes: ['wavedesktop'], userActivityTypes: [], quickActions: [] },
+  Wave: { bundleId: 'com.ma.waveapp', urlSchemes: ['wave-app'], userActivityTypes: ['com.ma.waveapp.startRecording'], quickActions: ['Start Recording'] },
+};
+const UNKNOWN_APP_DETAILS = { bundleId: '', urlSchemes: [], userActivityTypes: [], quickActions: [] };
 const DEFAULT_WAVE_SHORTCUT = 'JASPER Start Wave Recording';
 const DEFAULT_CLI_BIN = 'wave';
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -21,9 +25,11 @@ function cleanString(value) {
 }
 
 function appSearchPaths(env = process.env) {
-  const configuredPath = cleanString(env.WAVE_APP_PATH);
+  const configuredPath = cleanString(env.WAVE_APP_PATH).replace(/\/+$/, '');
   return [
-    configuredPath,
+    path.extname(configuredPath).toLowerCase() === '.app' ? path.resolve(configuredPath) : '',
+    '/Applications/Wave AI Desktop.app',
+    path.join(os.homedir(), 'Applications', 'Wave AI Desktop.app'),
     '/Applications/Wave.app',
     path.join(os.homedir(), 'Applications', 'Wave.app'),
   ].filter(Boolean);
@@ -109,17 +115,16 @@ function safeErrorMessage(error) {
   return redact(error instanceof Error ? error.message : String(error));
 }
 
-async function detectWaveApp(env = process.env, access = fs.access) {
+export async function detectWaveApp(env = process.env, access = fs.access) {
   for (const candidate of appSearchPaths(env)) {
     if (await canAccess(candidate, access)) {
+      const name = path.basename(candidate, path.extname(candidate));
+      const details = Object.hasOwn(WAVE_APP_DETAILS, name) ? WAVE_APP_DETAILS[name] : UNKNOWN_APP_DETAILS;
       return {
         installed: true,
-        name: DEFAULT_WAVE_APP_NAME,
-        bundleId: DEFAULT_WAVE_BUNDLE_ID,
+        name,
         path: candidate,
-        urlSchemes: ['wave-app'],
-        userActivityTypes: ['com.ma.waveapp.startRecording'],
-        quickActions: ['Start Recording'],
+        ...details,
       };
     }
   }
@@ -127,12 +132,20 @@ async function detectWaveApp(env = process.env, access = fs.access) {
   return {
     installed: false,
     name: DEFAULT_WAVE_APP_NAME,
-    bundleId: DEFAULT_WAVE_BUNDLE_ID,
     path: '',
-    urlSchemes: ['wave-app'],
-    userActivityTypes: ['com.ma.waveapp.startRecording'],
-    quickActions: ['Start Recording'],
+    ...UNKNOWN_APP_DETAILS,
   };
+}
+
+async function openWaveDesktopApp(app, execFilePromise = execFileAsync, timeout = DEFAULT_TIMEOUT_MS) {
+  await execFilePromise('open', ['-a', app.path], { timeout });
+  return { ok: true, message: `Opened ${app.name}.`, app };
+}
+
+export async function openWaveAppByName(requested, { env = process.env, access = fs.access, execFilePromise = execFileAsync } = {}) {
+  if (!/^(?:the\s+)?wave(?:\s+ai)?(?:\s+desktop)?(?:[.\s]+app)?$/i.test(cleanString(requested))) return null;
+  const app = await detectWaveApp(env, access);
+  return app.installed ? openWaveDesktopApp(app, execFilePromise) : null;
 }
 
 async function detectWaveCli(env = process.env, access = fs.access) {
@@ -329,7 +342,7 @@ export async function waveStartRecording(args = {}, {
   if (status.app.installed) {
     if (dryRun) return dryRunResponse('open_app_manual_start', status, { appPath: status.app.path });
     try {
-      await execFilePromise('open', ['-a', DEFAULT_WAVE_APP_NAME], { timeout });
+      await openWaveDesktopApp(status.app, execFilePromise, timeout);
       return {
         ok: true,
         message: 'Opened Wave. Automatic start recording is not configured, so start recording in the Wave window if it did not start automatically.',

@@ -401,6 +401,13 @@ function terminalArgsForApprovalMode(args: any, approvalMode: TerminalApprovalMo
   return { ...args, mode };
 }
 
+function waveSettingsNote(connection?: { added?: boolean; ready?: boolean }): string {
+  if (!connection?.added) return '';
+  return connection.ready
+    ? ' The Wave connector in Settings is configured for meeting tools.'
+    : ' The Wave connector in Settings needs attention.';
+}
+
 export async function executeComputerAction(
   args: any,
   addLog: LogFunction,
@@ -865,7 +872,10 @@ export async function executeComputerAction(
         `Gemini ${providers.geminiConfigured ? 'configured' : 'missing'}`,
         `ElevenLabs ${providers.elevenLabsConfigured ? 'configured' : 'missing'}`,
       ].join(', ');
-      return `${result.message || 'Jasper runtime status loaded.'} Agent uptime ${runtime.localAgent?.uptimeSeconds || 0}s. ${providerSummary}. Wave API ${runtime.waveApi?.ready ? 'ready' : 'not ready'}. Workflow jobs: ${workflowJobs.length}.`;
+      const desktop = typeof runtime.waveDesktopInstalled === 'boolean'
+        ? ` Wave desktop app ${runtime.waveDesktopInstalled ? 'installed on this Mac' : 'not found on this Mac'}.`
+        : '';
+      return `${result.message || 'Jasper runtime status loaded.'} Agent uptime ${runtime.localAgent?.uptimeSeconds || 0}s. ${providerSummary}.${desktop}${waveSettingsNote(runtime.waveConnection)} Built-in Wave MCP ${runtime.wave?.ready ? 'ready' : 'not configured'}. Wave Developer API ${runtime.waveApi?.ready ? 'ready' : 'not configured'}. Workflow jobs: ${workflowJobs.length}.`;
     }
 
     if (action === 'list_connector_manifests') {
@@ -900,12 +910,12 @@ export async function executeComputerAction(
       const wave = result.wave || {};
       const missing = Array.isArray(wave.missing) && wave.missing.length ? ` Missing: ${wave.missing.join(', ')}.` : '';
       const warnings = Array.isArray(wave.warnings) && wave.warnings.length ? ` Warnings: ${wave.warnings.join('; ')}` : '';
-      return `${result.message || 'Wave MCP status checked.'} Wave is ${wave.ready ? 'ready' : 'not ready'}. Endpoint: ${wave.url || 'https://mcp.wave.co'}.${missing}${warnings}`;
+      return `${result.message || 'Wave MCP status checked.'} Built-in Wave MCP is ${wave.ready ? 'ready' : 'not ready'}. Endpoint: ${wave.url || 'https://mcp.wave.co'}.${missing}${warnings}${waveSettingsNote(result.waveConnection)}`;
     }
 
     if (action === 'wave_memory_status') {
       const latest = result.latestImport ? ` Latest: ${result.latestImport.title || result.latestImport.waveSessionId || 'session'} at ${result.latestImport.importedAt || 'unknown'}.` : '';
-      return `${result.message || 'Wave ambient memory status checked.'}${latest}`;
+      return `${result.message || 'Wave ambient memory status checked.'}${latest}${waveSettingsNote(result.configured?.waveConnection)}`;
     }
 
     if (['ingest_wave_session', 'sync_wave_sessions'].includes(action)) {
@@ -917,7 +927,7 @@ export async function executeComputerAction(
       const waveApi = result.waveApi || {};
       const missing = Array.isArray(waveApi.missing) && waveApi.missing.length ? ` Missing: ${waveApi.missing.join(', ')}.` : '';
       const warnings = Array.isArray(waveApi.warnings) && waveApi.warnings.length ? ` Warnings: ${waveApi.warnings.join('; ')}` : '';
-      return `${result.message || 'Wave API status checked.'} Wave API is ${waveApi.ready ? 'ready' : 'not ready'}. Endpoint: ${waveApi.baseUrl || 'https://api.wave.co/v1'}.${missing}${warnings}`;
+      return `${result.message || 'Wave API status checked.'} Wave API is ${waveApi.ready ? 'ready' : 'not ready'}. Endpoint: ${waveApi.baseUrl || 'https://api.wave.co/v1'}.${missing}${warnings}${waveSettingsNote(result.waveConnection)}`;
     }
 
     if (action === 'wave_desktop_status') {
